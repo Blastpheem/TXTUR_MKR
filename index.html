@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TXTUR_MKR</title>
+  <link rel="icon" href="./favicon.png" />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <header id="toolbar">
+    <div class="brand">TXTUR<span>_</span>MKR</div>
+    <div class="group">
+      <button id="btnImportStl" class="primary" title="Import STL (Ctrl+O)">Import STL</button>
+      <button id="btnExportStl" disabled title="Export textured STL (Ctrl+S)">Export STL</button>
+    </div>
+    <div class="group" id="toolGroup">
+      <span class="label">Tool</span>
+      <button data-tool="select" class="tool active" title="Surface selector (S)">Select</button>
+      <button data-tool="translate" class="tool" title="Gumball move (W)">Move</button>
+      <button data-tool="rotate" class="tool" title="Gumball rotate (E)">Rotate</button>
+      <button data-tool="scale" class="tool" title="Gumball scale (R)">Scale</button>
+    </div>
+    <div class="group">
+      <span class="label">Selection</span>
+      <button id="btnSelAll" title="Select all surfaces (Ctrl+A)">All</button>
+      <button id="btnSelInvert" title="Invert selection (I)">Invert</button>
+      <button id="btnSelClear" title="Clear selection (Esc)">Clear</button>
+      <label class="inline" title="Max angle between neighbouring facets that still counts as the same surface">Angle <input type="number" id="angle" value="30" min="1" max="89" step="1" />°</label>
+    </div>
+    <div class="group">
+      <span class="label">View</span>
+      <button id="btnFrame" title="Frame object (F)">Frame</button>
+      <button id="btnWire" title="Toggle wireframe">Wire</button>
+      <button id="btnTint" class="active" title="Toggle selection tint">Tint</button>
+    </div>
+    <div class="spacer"></div>
+    <div class="hint">Click a surface to select · Shift/Ctrl+click to add · Alt+click to remove</div>
+  </header>
+
+  <main>
+    <aside id="panel">
+      <section>
+        <h2>Texture</h2>
+        <div class="row">
+          <button id="btnImportImg" class="primary wide">Import image…</button>
+        </div>
+        <div class="row presets">
+          <span class="label">Presets</span>
+          <button data-preset="knurl">Knurl</button>
+          <button data-preset="hex">Hex</button>
+          <button data-preset="leather">Leather</button>
+          <button data-preset="noise">Noise</button>
+          <button data-preset="stripes">Ribs</button>
+          <button data-preset="dots">Dots</button>
+        </div>
+        <div class="previews">
+          <figure><canvas id="cvSource" width="128" height="128"></canvas><figcaption>Source</figcaption></figure>
+          <figure><canvas id="cvHeight" width="128" height="128"></canvas><figcaption>Height map</figcaption></figure>
+        </div>
+        <div id="texName" class="muted">No texture loaded</div>
+      </section>
+
+      <section>
+        <h2>Analysis</h2>
+        <canvas id="cvHist" width="256" height="60"></canvas>
+        <dl id="stats" class="stats"></dl>
+        <div class="row">
+          <button id="btnAutoLevels" class="wide" title="Stretch levels to the 2–98% range">Auto levels</button>
+          <button id="btnSuggestRes" class="wide" title="Set mesh resolution fine enough for the texture features at the current scale">Suggest resolution</button>
+        </div>
+        <label class="ctl"><span>Channel</span>
+          <select id="channel"><option value="luma">Luminance</option><option value="r">Red</option><option value="g">Green</option><option value="b">Blue</option></select>
+        </label>
+        <div class="ctl" data-key="black" data-min="0" data-max="1" data-step="0.01" data-label="Black point"></div>
+        <div class="ctl" data-key="white" data-min="0" data-max="1" data-step="0.01" data-label="White point"></div>
+        <div class="ctl" data-key="gamma" data-min="0.2" data-max="4" data-step="0.01" data-label="Gamma"></div>
+        <div class="ctl" data-key="blur" data-min="0" data-max="12" data-step="1" data-label="Smooth" data-unit="px"></div>
+        <label class="check"><input type="checkbox" id="invert" /> Invert height</label>
+      </section>
+
+      <section>
+        <h2>Mapping</h2>
+        <label class="ctl"><span>Projection</span>
+          <select id="projection">
+            <option value="triplanar">Triplanar (any shape)</option>
+            <option value="planar">Planar (selection normal)</option>
+            <option value="cylindrical">Cylindrical (Z axis)</option>
+            <option value="spherical">Spherical</option>
+          </select>
+        </label>
+        <div class="ctl" data-key="scale" data-min="0.5" data-max="100" data-step="0.1" data-label="Scale (tile size)" data-unit="mm" data-log="1"></div>
+        <div class="ctl" data-key="aspect" data-min="0.25" data-max="4" data-step="0.01" data-label="Aspect (V/U)" data-log="1"></div>
+        <div class="ctl" data-key="rotation" data-min="-180" data-max="180" data-step="1" data-label="Rotation" data-unit="°"></div>
+        <div class="ctl" data-key="offsetU" data-min="0" data-max="1" data-step="0.01" data-label="Offset U"></div>
+        <div class="ctl" data-key="offsetV" data-min="0" data-max="1" data-step="0.01" data-label="Offset V"></div>
+        <div class="ctl" data-key="blendSharpness" data-min="1" data-max="16" data-step="0.5" data-label="Triplanar blend"></div>
+      </section>
+
+      <section>
+        <h2>Displacement</h2>
+        <div class="ctl" data-key="height" data-min="-5" data-max="5" data-step="0.01" data-label="Bump height" data-unit="mm"></div>
+        <div class="ctl" data-key="midlevel" data-min="0" data-max="1" data-step="0.01" data-label="Mid level"></div>
+        <div class="ctl" data-key="falloff" data-min="0" data-max="30" data-step="0.1" data-label="Edge falloff" data-unit="mm"></div>
+        <label class="ctl"><span>Falloff curve</span>
+          <select id="falloffCurve"><option value="smooth">Smooth</option><option value="linear">Linear</option><option value="sharp">Sharp</option></select>
+        </label>
+        <div class="ctl" data-key="resolution" data-min="0.05" data-max="5" data-step="0.01" data-label="Mesh resolution" data-unit="mm" data-log="1"></div>
+        <div id="meshInfo" class="muted"></div>
+      </section>
+
+      <section>
+        <h2>Lighting</h2>
+        <div class="ctl" data-key="lightAz" data-min="-180" data-max="180" data-step="1" data-label="Azimuth" data-unit="°"></div>
+        <div class="ctl" data-key="lightEl" data-min="-10" data-max="90" data-step="1" data-label="Elevation" data-unit="°"></div>
+        <div class="ctl" data-key="lightInt" data-min="0" data-max="6" data-step="0.05" data-label="Intensity"></div>
+        <div class="ctl" data-key="ambient" data-min="0" data-max="2" data-step="0.05" data-label="Ambient"></div>
+        <label class="check"><input type="checkbox" id="lightFollow" /> Light follows camera</label>
+        <label class="check"><input type="checkbox" id="shadows" checked /> Shadows</label>
+        <label class="ctl"><span>Material</span>
+          <input type="color" id="matColor" value="#c9ccd1" />
+        </label>
+      </section>
+    </aside>
+
+    <div id="viewport">
+      <div id="drop" class="hidden">Drop STL or image</div>
+      <div id="empty">
+        <p>Import an STL to begin</p>
+        <p class="muted">or drag &amp; drop an STL / image anywhere</p>
+      </div>
+      <div id="busy" class="hidden"><div class="spinner"></div><span id="busyText">Processing…</span></div>
+      <div id="status"></div>
+    </div>
+  </main>
+
+  <input type="file" id="fileStl" accept=".stl" hidden />
+  <input type="file" id="fileImg" accept="image/*" hidden />
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

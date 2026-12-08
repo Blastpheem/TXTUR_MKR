@@ -1,0 +1,85 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { weld, detectSurfaces, subdivide, regionInfo } from '../src/mesh.js';
+import { preset, processHeight, analyze, sample } from '../src/texture.js';
+import { displace, projectionFrame } from '../src/displace.js';
+
+// 20 mm cube as a triangle soup (outward CCW winding).
+function cubeSoup(s = 20) {
+  const v = [[0,0,0],[s,0,0],[s,s,0],[0,s,0],[0,0,s],[s,0,s],[s,s,s],[0,s,s]];
+  const f = [[0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]];
+  return new Float32Array(f.flatMap((t) => t.flatMap((i) => v[i])));
+}
+
+function edgeUse(indices) {
+  const m = new Map();
+  for (let t = 0; t < indices.length; t += 3)
+    for (let e = 0; e < 3; e++) {
+      const a = indices[t + e], b = indices[t + (e + 1) % 3];
+      const k = a < b ? `${a}_${b}` : `${b}_${a}`;
+      m.set(k, (m.get(k) || 0) + 1);
+    }
+  return m;
+}
+
+test('weld and surface detection on a cube', () => {
+  const { positions, indices } = weld(cubeSoup());
+  assert.equal(positions.length / 3, 8);
+  assert.equal(indices.length / 3, 12);
+  const { count } = detectSurfaces(positions, indices, 30);
+  assert.equal(count, 6);
+});
+
+test('subdivision stays watertight and refines only the selection', () => {
+  const { positions, indices } = weld(cubeSoup());
+  const { surfaceOf } = detectSurfaces(positions, indices, 30);
+  const top = surfaceOf[2];
+  const triSel = Uint8Array.from(surfaceOf, (s) => (s === top ? 1 : 0));
+  const out = subdivide(positions, indices, triSel, surfaceOf, 1.0);
+  for (const c of edgeUse(out.indices).values()) assert.equal(c, 2, 'every edge shared by exactly two triangles');
+  // All selected edges are short enough.
+  for (let t = 0; t < out.indices.length / 3; t++) {
+    if (!out.triSel[t]) continue;
+    for (let e = 0; e < 3; e++) {
+      const a = out.indices[t * 3 + e], b = out.indices[t * 3 + (e + 1) % 3];
+      const d = Math.hypot(out.positions[a*3]-out.positions[b*3], out.positions[a*3+1]-out.positions[b*3+1], out.positions[a*3+2]-out.positions[b*3+2]);
+      assert.ok(d <= 1.0 + 1e-9);
+    }
+  }
+  assert.ok(out.indices.length / 3 > 500);
+});
+
+test('displacement moves only interior selected vertices, along +Z on the top face', () => {
+  const { positions, indices } = weld(cubeSoup());
+  const { surfaceOf } = detectSurfaces(positions, indices, 30);
+  const top = surfaceOf[2];
+  const triSel = Uint8Array.from(surfaceOf, (s) => (s === top ? 1 : 0));
+  const m = subdivide(positions, indices, triSel, surfaceOf, 0.5);
+  const region = regionInfo(m.positions, m.indices, m.triSel);
+  const frame = projectionFrame(m.positions, region);
+  const map = processHeight(preset('dots', 128), { black: 0, white: 1, gamma: 1 });
+  const out = new Float32Array(m.positions.length);
+  const p = { scale: 5, aspect: 1, rotation: 15, offsetU: 0, offsetV: 0, height: 1, midlevel: 0, falloff: 2, falloffCurve: 'smooth', projection: 'triplanar', blendSharpness: 4 };
+  displace(out, m.positions, region, frame, map, p);
+  let moved = 0, maxDz = 0;
+  for (let v = 0; v < out.length / 3; v++) {
+    const dx = out[v*3] - m.positions[v*3], dy = out[v*3+1] - m.positions[v*3+1], dz = out[v*3+2] - m.positions[v*3+2];
+    if (!region.inSel[v] || region.boundary[v]) assert.equal(Math.hypot(dx, dy, dz), 0);
+    else {
+      assert.ok(Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6 && dz >= -1e-6);
+      if (dz > 1e-4) moved++;
+      maxDz = Math.max(maxDz, dz);
+      // Falloff: within 2 mm of the edge the displacement is reduced.
+      if (region.dist[v] < 0.5) assert.ok(dz < 0.2);
+    }
+  }
+  assert.ok(moved > 100);
+  assert.ok(maxDz > 0.8 && maxDz <= 1.0001);
+});
+
+test('texture analysis finds the repeat period of a striped preset', () => {
+  const a = analyze(preset('stripes', 256));
+  assert.equal(a.tileable, 'good');
+  assert.ok(Math.abs(a.x.period - 25.6) <= 1.5, `period ${a.x.period}`);
+  assert.ok(sample(preset('stripes', 256), 0.3, 0.7) >= 0);
+});

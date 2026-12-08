@@ -1,0 +1,672 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+import { computeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
+import { weld, detectSurfaces, subdivide, regionInfo } from './mesh.js';
+import { toGrey, processHeight, analyze, preset, toRGBA, MAX_SIZE } from './texture.js';
+import { displace, projectionFrame } from './displace.js';
+
+THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
+
+const $ = (id) => document.getElementById(id);
+
+// ---------------------------------------------------------------- settings
+const DEFAULTS = {
+  black: 0, white: 1, gamma: 1, blur: 0, invert: false, channel: 'luma',
+  projection: 'triplanar', scale: 10, aspect: 1, rotation: 0, offsetU: 0, offsetV: 0, blendSharpness: 4,
+  height: 0.6, midlevel: 0, falloff: 2, falloffCurve: 'smooth', resolution: 0.5,
+  lightAz: 40, lightEl: 45, lightInt: 2.6, ambient: 0.55, lightFollow: false, shadows: true, matColor: '#c9ccd1',
+};
+const params = { ...DEFAULTS };
+try { Object.assign(params, JSON.parse(localStorage.getItem('txtur-params') || '{}')); } catch { /* ignore */ }
+const saveParams = () => localStorage.setItem('txtur-params', JSON.stringify(params));
+
+const HEIGHT_KEYS = new Set(['black', 'white', 'gamma', 'blur', 'invert']);
+const DISP_KEYS = new Set(['projection', 'scale', 'aspect', 'rotation', 'offsetU', 'offsetV', 'blendSharpness', 'height', 'midlevel', 'falloff', 'falloffCurve']);
+const LIGHT_KEYS = new Set(['lightAz', 'lightEl', 'lightInt', 'ambient', 'lightFollow', 'shadows', 'matColor']);
+
+// ---------------------------------------------------------------- scene
+const viewport = $('viewport');
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+viewport.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x22252b);
+const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 10000);
+camera.up.set(0, 0, 1);
+camera.position.set(120, -160, 110);
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.enableDamping = true;
+orbit.dampingFactor = 0.12;
+
+const hemi = new THREE.HemisphereLight(0xdfe8ff, 0x3a3530, params.ambient);
+hemi.position.set(0, 0, 1);
+scene.add(hemi);
+const key = new THREE.DirectionalLight(0xffffff, params.lightInt);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.bias = -0.0004;
+scene.add(key, key.target);
+const fill = new THREE.DirectionalLight(0xbcc8ff, 0.35);
+scene.add(fill, fill.target);
+const lampMarker = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: 0xffe9a8 }));
+scene.add(lampMarker);
+
+const grid = new THREE.GridHelper(200, 20, 0x4a505b, 0x30343c);
+grid.rotation.x = Math.PI / 2;
+scene.add(grid);
+const shadowCatcher = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial({ opacity: 0.25 }));
+shadowCatcher.receiveShadow = true;
+shadowCatcher.position.z = -0.01;
+scene.add(shadowCatcher);
+
+const model = new THREE.Group(); // gumball target
+scene.add(model);
+
+const material = new THREE.MeshStandardMaterial({ color: params.matColor, roughness: 0.55, metalness: 0.05, flatShading: true });
+let workMesh = null;
+const pickMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ visible: false }));
+pickMesh.raycast = acceleratedRaycast;
+model.add(pickMesh);
+const hoverMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({
+  color: 0xffffff, transparent: true, opacity: 0.16, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+}));
+hoverMesh.visible = false;
+hoverMesh.renderOrder = 2;
+model.add(hoverMesh);
+// Selection highlight: translucent fill over selected surfaces + outline.
+const selMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({
+  color: 0x3d8bfd, transparent: true, opacity: 0.3, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
+}));
+selMesh.renderOrder = 1;
+const selLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x5aa2ff }));
+selLines.renderOrder = 3;
+model.add(selMesh, selLines);
+
+const gumball = new TransformControls(camera, renderer.domElement);
+gumball.addEventListener('dragging-changed', (e) => { orbit.enabled = !e.value; });
+gumball.addEventListener('objectChange', () => { updateLight(); requestRender(); });
+scene.add(gumball.getHelper());
+
+function resize() {
+  const w = viewport.clientWidth, h = viewport.clientHeight;
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  requestRender();
+}
+new ResizeObserver(resize).observe(viewport);
+
+let renderQueued = false;
+function requestRender() { renderQueued = true; }
+orbit.addEventListener('change', () => { if (params.lightFollow) updateLight(); requestRender(); });
+gumball.addEventListener('change', requestRender);
+renderer.setAnimationLoop(() => {
+  orbit.update();
+  if (!renderQueued) return;
+  renderQueued = false;
+  renderer.render(scene, camera);
+});
+
+// ---------------------------------------------------------------- state
+let base = null;        // welded STL: { positions, indices, surfaceOf, count, radius, name }
+let selected = new Set();
+let work = null;        // subdivided working mesh + region info
+let rawMap = null;      // grey map from image (before processing)
+let srcCanvas = null;   // original image, for preview
+let srcImage = null;    // decoded image (for channel changes)
+let heightMap = null;   // processed map used for displacement
+let analysis = null;
+let texLabel = '';
+
+// ---------------------------------------------------------------- UI: sliders
+const ctlInputs = {};
+document.querySelectorAll('div.ctl[data-key]').forEach((el) => {
+  const k = el.dataset.key;
+  const min = +el.dataset.min, max = +el.dataset.max, step = +el.dataset.step;
+  const log = !!el.dataset.log;
+  const label = document.createElement('span');
+  label.textContent = el.dataset.label + (el.dataset.unit ? ` (${el.dataset.unit})` : '');
+  const num = document.createElement('input');
+  num.type = 'number'; num.min = min; num.max = max; num.step = step;
+  const range = document.createElement('input');
+  range.type = 'range';
+  if (log) { range.min = 0; range.max = 1000; range.step = 1; } else { range.min = min; range.max = max; range.step = step; }
+  const toRange = (v) => (log ? (Math.log(v / min) / Math.log(max / min)) * 1000 : v);
+  const fromRange = (r) => (log ? min * Math.pow(max / min, r / 1000) : +r);
+  const decimals = step >= 1 ? 0 : Math.min(3, Math.ceil(-Math.log10(step)));
+  const set = (v, fire) => {
+    v = Math.min(max, Math.max(min, v));
+    if (log) v = +v.toFixed(Math.max(decimals, v < 1 ? 3 : 2));
+    params[k] = v;
+    num.value = +v.toFixed(log ? 3 : decimals);
+    range.value = toRange(v);
+    if (fire) onParam(k);
+  };
+  range.addEventListener('input', () => set(fromRange(range.value), true));
+  num.addEventListener('change', () => set(+num.value, true));
+  el.append(label, num, range);
+  ctlInputs[k] = set;
+  set(params[k] ?? DEFAULTS[k], false);
+});
+
+const bindSelect = (id, key) => {
+  const el = $(id);
+  el.value = params[key];
+  for (const ev of ['input', 'change']) el.addEventListener(ev, () => { params[key] = el.value; onParam(key); });
+};
+bindSelect('projection', 'projection');
+bindSelect('falloffCurve', 'falloffCurve');
+bindSelect('channel', 'channel');
+bindSelect('matColor', 'matColor');
+for (const id of ['invert', 'lightFollow', 'shadows']) {
+  const el = $(id);
+  el.checked = !!params[id];
+  el.addEventListener('change', () => { params[id] = el.checked; onParam(id); });
+}
+
+function onParam(k) {
+  saveParams();
+  if (k === 'channel') { if (srcImage) setImage(srcImage, texLabel); return; }
+  if (HEIGHT_KEYS.has(k)) { scheduleHeight(); return; }
+  if (DISP_KEYS.has(k)) { if (k === 'projection') updateBlendVisibility(); scheduleDisplace(); updateStats(); return; }
+  if (k === 'resolution') { scheduleRebuild(); updateStats(); return; }
+  if (LIGHT_KEYS.has(k)) { updateLight(); return; }
+}
+
+function updateBlendVisibility() {
+  document.querySelector('[data-key=blendSharpness]').style.display = params.projection === 'triplanar' ? '' : 'none';
+}
+updateBlendVisibility();
+
+// ---------------------------------------------------------------- lighting
+function updateLight() {
+  const r = base ? base.radius : 50;
+  const c = new THREE.Vector3();
+  if (workMesh) { new THREE.Box3().setFromObject(workMesh).getCenter(c); }
+  const az = THREE.MathUtils.degToRad(params.lightAz), el = THREE.MathUtils.degToRad(params.lightEl);
+  let dir;
+  if (params.lightFollow) {
+    dir = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).applyQuaternion(camera.quaternion);
+  } else {
+    dir = new THREE.Vector3(Math.cos(el) * Math.cos(az), Math.cos(el) * Math.sin(az), Math.sin(el));
+  }
+  key.position.copy(c).addScaledVector(dir, r * 3);
+  key.target.position.copy(c);
+  fill.position.copy(c).addScaledVector(dir, -r * 3).setZ(c.z + r);
+  fill.target.position.copy(c);
+  key.intensity = params.lightInt;
+  hemi.intensity = params.ambient;
+  lampMarker.position.copy(key.position);
+  lampMarker.scale.setScalar(r * 0.04);
+  const sc = key.shadow.camera;
+  sc.left = sc.bottom = -r * 1.5; sc.right = sc.top = r * 1.5; sc.near = r * 0.5; sc.far = r * 6;
+  sc.updateProjectionMatrix();
+  key.shadow.normalBias = r * 0.002;
+  key.castShadow = params.shadows;
+  shadowCatcher.visible = params.shadows;
+  material.color.set(params.matColor);
+  requestRender();
+}
+
+// ---------------------------------------------------------------- busy indicator
+let busyCount = 0;
+function busy(text, fn) {
+  busyCount++;
+  $('busyText').textContent = text;
+  $('busy').classList.remove('hidden');
+  return new Promise((res, rej) => {
+    // Two frames so the indicator paints before the heavy work.
+    requestAnimationFrame(() => setTimeout(() => {
+      try { res(fn()); } catch (e) { console.error(e); setStatus('Error: ' + e.message); rej(e); }
+      finally { if (--busyCount === 0) $('busy').classList.add('hidden'); }
+    }, 20));
+  });
+}
+
+// ---------------------------------------------------------------- STL import
+const stlLoader = new STLLoader();
+function loadSTL(buffer, name) {
+  return busy('Loading STL…', () => {
+    const geo = stlLoader.parse(buffer);
+    const soup = geo.getAttribute('position').array;
+    geo.dispose();
+    // Center on XY, sit on Z=0.
+    const box = new THREE.Box3().setFromArray(soup);
+    const ctr = box.getCenter(new THREE.Vector3());
+    const shifted = new Float32Array(soup.length);
+    for (let i = 0; i < soup.length; i += 3) {
+      shifted[i] = soup[i] - ctr.x; shifted[i + 1] = soup[i + 1] - ctr.y; shifted[i + 2] = soup[i + 2] - box.min.z;
+    }
+    const diag = box.getSize(new THREE.Vector3()).length();
+    const welded = weld(shifted, Math.max(1e-6, diag * 1e-6));
+    base = { ...welded, name, radius: Math.max(1, diag / 2) };
+    detect();
+    model.position.set(0, 0, 0); model.rotation.set(0, 0, 0); model.scale.set(1, 1, 1);
+
+    const pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(base.positions), 3));
+    // Own copy of the index plus an indirect BVH: the BVH must not reorder
+    // triangles, because faceIndex is used to look up surface ids.
+    pg.setIndex(new THREE.BufferAttribute(base.indices.slice(), 1));
+    pg.computeBoundsTree({ indirect: true });
+    pickMesh.geometry.dispose();
+    pickMesh.geometry = pg;
+    hoverMesh.geometry.dispose();
+    hoverMesh.geometry = new THREE.BufferGeometry();
+    hoverMesh.geometry.setAttribute('position', pg.getAttribute('position'));
+    hoverMesh.visible = false;
+    for (const o of [selMesh, selLines]) {
+      o.geometry.dispose();
+      o.geometry = new THREE.BufferGeometry();
+      o.geometry.setAttribute('position', pg.getAttribute('position'));
+    }
+
+    // Grid and default resolution sized to the model.
+    const size = Math.pow(10, Math.ceil(Math.log10(diag * 1.5)));
+    grid.scale.setScalar(size / 200);
+    shadowCatcher.scale.setScalar(size);
+    if (!localStorage.getItem('txtur-params')) ctlInputs.resolution(Math.max(0.1, +(diag / 300).toFixed(2)), false);
+
+    $('empty').classList.add('hidden');
+    $('btnExportStl').disabled = false;
+  }).then(() => rebuildNow()).then(() => { frame(); setTool(tool); });
+}
+
+function detect() {
+  const { surfaceOf, count } = detectSurfaces(base.positions, base.indices, +$('angle').value || 30);
+  base.surfaceOf = surfaceOf;
+  base.count = count;
+  // Triangles grouped by surface (counting sort) for hover highlighting.
+  const start = new Uint32Array(count + 1);
+  for (let t = 0; t < surfaceOf.length; t++) start[surfaceOf[t] + 1]++;
+  for (let s = 0; s < count; s++) start[s + 1] += start[s];
+  const fillp = start.slice(0, count);
+  const order = new Uint32Array(surfaceOf.length);
+  for (let t = 0; t < surfaceOf.length; t++) order[fillp[surfaceOf[t]]++] = t;
+  base.surfStart = start;
+  base.surfOrder = order;
+  selected = new Set();
+  hovered = -1;
+}
+
+// ---------------------------------------------------------------- working mesh
+let rebuildTimer = 0;
+function scheduleRebuild() {
+  clearTimeout(rebuildTimer);
+  rebuildTimer = setTimeout(rebuildNow, 220);
+}
+
+function rebuildNow() {
+  clearTimeout(rebuildTimer);
+  if (!base) return;
+  return busy('Building surface mesh…', () => {
+    const nt = base.indices.length / 3;
+    const triSel = new Uint8Array(nt);
+    for (let t = 0; t < nt; t++) triSel[t] = selected.has(base.surfaceOf[t]) ? 1 : 0;
+    let m = { positions: base.positions, indices: base.indices, triSel, triSurf: base.surfaceOf, limited: false };
+    if (heightMap && selected.size) m = subdivide(base.positions, base.indices, triSel, base.surfaceOf, params.resolution);
+    const region = regionInfo(m.positions, m.indices, m.triSel);
+    const frameP = projectionFrame(m.positions, region);
+    work = { ...m, region, frame: frameP };
+
+    const nv = m.positions.length / 3;
+    const geo = new THREE.BufferGeometry();
+    const pos = new THREE.BufferAttribute(new Float32Array(nv * 3), 3);
+    pos.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('position', pos);
+    geo.setIndex(new THREE.BufferAttribute(m.indices, 1));
+    if (workMesh) { model.remove(workMesh); workMesh.geometry.dispose(); }
+    workMesh = new THREE.Mesh(geo, material);
+    workMesh.castShadow = workMesh.receiveShadow = true;
+    model.add(workMesh);
+    material.wireframe = wire;
+    updateSelectionHighlight();
+    displaceNow();
+    updateLight();
+    updateStats();
+  });
+}
+
+function updateSelectionHighlight() {
+  const nt = base.indices.length / 3;
+  const I = base.indices;
+  const tris = [];
+  for (let t = 0; t < nt; t++) if (selected.has(base.surfaceOf[t])) tris.push(I[t * 3], I[t * 3 + 1], I[t * 3 + 2]);
+  selMesh.geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(tris), 1));
+  // Outline = edges used by exactly one selected triangle.
+  const nv = base.positions.length / 3;
+  const cnt = new Map();
+  for (let i = 0; i < tris.length; i += 3) {
+    for (let e = 0; e < 3; e++) {
+      const a = tris[i + e], b = tris[i + ((e + 1) % 3)];
+      const k = a < b ? a * nv + b : b * nv + a;
+      cnt.set(k, (cnt.get(k) || 0) + 1);
+    }
+  }
+  const lines = [];
+  for (const [k, c] of cnt) if (c === 1) { const a = Math.floor(k / nv); lines.push(a, k - a * nv); }
+  selLines.geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(lines), 1));
+  const textured = heightMap && Math.abs(params.height) > 0;
+  selMesh.material.opacity = textured ? 0.12 : 0.3;
+  selMesh.visible = tintOn;
+  selLines.visible = tintOn;
+}
+
+let dispQueued = false;
+function scheduleDisplace() {
+  if (dispQueued) return;
+  dispQueued = true;
+  requestAnimationFrame(() => { dispQueued = false; displaceNow(); });
+}
+function displaceNow() {
+  if (!work || !workMesh) return;
+  const attr = workMesh.geometry.getAttribute('position');
+  displace(attr.array, work.positions, work.region, work.frame, heightMap, params);
+  selMesh.material.opacity = heightMap && params.height ? 0.12 : 0.3;
+  attr.needsUpdate = true;
+  workMesh.geometry.computeBoundingBox();
+  workMesh.geometry.computeBoundingSphere();
+  requestRender();
+}
+
+// ---------------------------------------------------------------- texture
+function setImage(img, label) {
+  srcImage = img;
+  texLabel = label;
+  const s = Math.min(1, MAX_SIZE / Math.max(img.width, img.height));
+  const w = Math.max(8, Math.round(img.width * s)), h = Math.max(8, Math.round(img.height * s));
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, w, h);
+  srcCanvas = c;
+  rawMap = toGrey(ctx.getImageData(0, 0, w, h).data, w, h, params.channel);
+  textureChanged(`${label} · ${img.width}×${img.height}px`);
+}
+
+function setPreset(name) {
+  rawMap = preset(name, 512);
+  const c = document.createElement('canvas');
+  c.width = c.height = 512;
+  c.getContext('2d').putImageData(new ImageData(toRGBA(rawMap), 512, 512), 0, 0);
+  srcCanvas = c;
+  srcImage = null;
+  texLabel = name;
+  textureChanged(`Preset: ${name}`);
+}
+
+function textureChanged(label) {
+  $('texName').textContent = label;
+  analysis = analyze(rawMap);
+  const had = !!heightMap;
+  computeHeight();
+  drawPreview($('cvSource'), srcCanvas);
+  if (!had) rebuildNow(); else displaceNow();
+}
+
+function computeHeight() {
+  if (!rawMap) return;
+  heightMap = processHeight(rawMap, params);
+  const hc = document.createElement('canvas');
+  hc.width = heightMap.w; hc.height = heightMap.h;
+  hc.getContext('2d').putImageData(new ImageData(toRGBA(heightMap), heightMap.w, heightMap.h), 0, 0);
+  drawPreview($('cvHeight'), hc);
+  updateStats();
+}
+
+let heightTimer = 0;
+function scheduleHeight() {
+  clearTimeout(heightTimer);
+  heightTimer = setTimeout(() => { computeHeight(); displaceNow(); }, 30);
+}
+
+function drawPreview(cv, src) {
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  if (!src) return;
+  const s = Math.min(cv.width / src.width, cv.height / src.height);
+  const w = src.width * s, h = src.height * s;
+  ctx.drawImage(src, (cv.width - w) / 2, (cv.height - h) / 2, w, h);
+}
+
+function updateStats() {
+  const dl = $('stats');
+  const hc = $('cvHist');
+  const ctx = hc.getContext('2d');
+  ctx.clearRect(0, 0, hc.width, hc.height);
+  if (!heightMap || !analysis) { dl.innerHTML = '<dt>Import an image or choose a preset</dt><dd></dd>'; updateMeshInfo(); return; }
+  const proc = analyze(heightMap);
+  // Histogram of the processed height map, with raw histogram behind it.
+  const draw = (hist, color) => {
+    const mx = Math.max(...hist);
+    ctx.fillStyle = color;
+    const bw = hc.width / hist.length;
+    hist.forEach((v, i) => { const hh = (v / mx) * (hc.height - 4); ctx.fillRect(i * bw, hc.height - hh, bw - 1, hh); });
+  };
+  draw(analysis.hist, '#3a404b');
+  draw(proc.hist, '#3d8bfd');
+
+  const mmPerPx = params.scale / heightMap.w;
+  const per = analysis.x.period || analysis.y.period;
+  const feat = Math.max(1, Math.min(analysis.x.corr, analysis.y.corr)) * 2;
+  const fmt = (v, d = 2) => (+v).toFixed(d);
+  const rows = [
+    ['Resolution', `${heightMap.w}×${heightMap.h}px`],
+    ['Range (raw)', `${fmt(analysis.min)}–${fmt(analysis.max)}`],
+    ['Mean / contrast', `${fmt(proc.mean)} / ${fmt(proc.std)}`],
+    ['Detail', proc.detail > 0.03 ? 'high' : proc.detail > 0.01 ? 'medium' : 'low'],
+    ['Tileable edges', `<span class="${analysis.tileable}">${analysis.tileable}</span>`],
+    ['Repeat period', per ? `${per}px → ${fmt(per * mmPerPx)} mm` : 'none found'],
+    ['Feature size', `${feat}px → ${fmt(feat * mmPerPx)} mm`],
+    ['Suggested mesh res.', `≤ ${fmt(suggestedRes(), 2)} mm`],
+  ];
+  dl.innerHTML = rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
+  updateMeshInfo();
+}
+
+function suggestedRes() {
+  if (!analysis || !heightMap) return params.resolution;
+  const feat = Math.max(1, Math.min(analysis.x.corr, analysis.y.corr)) * 2;
+  return Math.min(5, Math.max(0.05, (feat * params.scale) / heightMap.w / 3));
+}
+
+function updateMeshInfo() {
+  const el = $('meshInfo');
+  if (!work) { el.textContent = ''; return; }
+  const nt = work.indices.length / 3;
+  el.textContent = `Output: ${nt.toLocaleString()} triangles${work.limited ? ' (triangle budget reached: raise resolution value or select less)' : ''}`;
+  setStatus();
+}
+
+// ---------------------------------------------------------------- selection
+let hovered = -1;
+const raycaster = new THREE.Raycaster();
+raycaster.firstHitOnly = true;
+const ndc = new THREE.Vector2();
+
+function pickSurface(ev) {
+  if (!base) return -1;
+  const r = renderer.domElement.getBoundingClientRect();
+  ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hit = raycaster.intersectObject(pickMesh, false)[0];
+  return hit ? base.surfaceOf[hit.faceIndex] : -1;
+}
+
+function setHover(s) {
+  if (s === hovered) return;
+  hovered = s;
+  if (s < 0) { hoverMesh.visible = false; requestRender(); setStatus(); return; }
+  const a = base.surfStart[s], b = base.surfStart[s + 1];
+  const idx = new Uint32Array((b - a) * 3);
+  for (let i = a; i < b; i++) {
+    const t = base.surfOrder[i];
+    idx[(i - a) * 3] = base.indices[t * 3];
+    idx[(i - a) * 3 + 1] = base.indices[t * 3 + 1];
+    idx[(i - a) * 3 + 2] = base.indices[t * 3 + 2];
+  }
+  hoverMesh.geometry.setIndex(new THREE.BufferAttribute(idx, 1));
+  hoverMesh.visible = true;
+  requestRender();
+  setStatus();
+}
+
+let moveQueued = null;
+renderer.domElement.addEventListener('pointermove', (ev) => {
+  if (ev.buttons) return;
+  if (!moveQueued) requestAnimationFrame(() => {
+    const e = moveQueued; moveQueued = null;
+    setHover(gumball.axis ? -1 : pickSurface(e));
+  });
+  moveQueued = ev;
+});
+renderer.domElement.addEventListener('pointerleave', () => setHover(-1));
+
+let downAt = null;
+renderer.domElement.addEventListener('pointerdown', (ev) => { downAt = ev.button === 0 && !gumball.axis ? [ev.clientX, ev.clientY] : null; });
+renderer.domElement.addEventListener('pointerup', (ev) => {
+  if (!downAt || ev.button !== 0) return;
+  const moved = Math.hypot(ev.clientX - downAt[0], ev.clientY - downAt[1]);
+  downAt = null;
+  if (moved > 4) return;
+  const s = pickSurface(ev);
+  if (ev.altKey) { if (s >= 0) selected.delete(s); }
+  else if (ev.shiftKey || ev.ctrlKey || ev.metaKey) { if (s >= 0) { if (selected.has(s)) selected.delete(s); else selected.add(s); } }
+  else { selected = new Set(s >= 0 ? [s] : []); }
+  updateSelectionHighlight();
+  requestRender();
+  scheduleRebuild();
+  setStatus();
+});
+
+function selectAll() { if (base) { selected = new Set(Array.from({ length: base.count }, (_, i) => i)); scheduleRebuild(); } }
+function selectInvert() { if (base) { const n = new Set(); for (let i = 0; i < base.count; i++) if (!selected.has(i)) n.add(i); selected = n; scheduleRebuild(); } }
+function selectClear() { if (base && selected.size) { selected = new Set(); scheduleRebuild(); } }
+
+// ---------------------------------------------------------------- tools & view
+let tool = 'select';
+function setTool(t) {
+  tool = t;
+  document.querySelectorAll('.tool').forEach((b) => b.classList.toggle('active', b.dataset.tool === t));
+  if (t === 'select' || !base) gumball.detach();
+  else { gumball.attach(model); gumball.setMode(t); }
+  requestRender();
+}
+document.querySelectorAll('.tool').forEach((b) => b.addEventListener('click', () => setTool(b.dataset.tool)));
+
+function frame() {
+  if (!workMesh) return;
+  const box = new THREE.Box3().setFromObject(workMesh);
+  const sph = box.getBoundingSphere(new THREE.Sphere());
+  const dist = (sph.radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2))) * 0.85;
+  const dir = camera.position.clone().sub(orbit.target).normalize();
+  orbit.target.copy(sph.center);
+  camera.position.copy(sph.center).addScaledVector(dir, dist);
+  camera.near = dist / 1000; camera.far = dist * 20;
+  camera.updateProjectionMatrix();
+  orbit.update();
+  requestRender();
+}
+
+let wire = false, tintOn = true;
+$('btnWire').addEventListener('click', (e) => { wire = !wire; material.wireframe = wire; e.target.classList.toggle('active', wire); requestRender(); });
+$('btnTint').addEventListener('click', (e) => { tintOn = !tintOn; selMesh.visible = selLines.visible = tintOn; e.target.classList.toggle('active', tintOn); requestRender(); });
+$('btnFrame').addEventListener('click', frame);
+$('btnSelAll').addEventListener('click', selectAll);
+$('btnSelInvert').addEventListener('click', selectInvert);
+$('btnSelClear').addEventListener('click', selectClear);
+$('angle').addEventListener('change', () => { if (base) busy('Detecting surfaces…', () => { detect(); rebuildNow(); }); });
+
+function setStatus(msg) {
+  if (msg) { $('status').textContent = msg; return; }
+  if (!base) { $('status').textContent = ''; return; }
+  const parts = [
+    base.name,
+    `${(base.indices.length / 3).toLocaleString()} tris`,
+    `${base.count} surfaces`,
+    `${selected.size} selected`,
+  ];
+  if (hovered >= 0) parts.push(`hover: surface ${hovered + 1}`);
+  $('status').textContent = parts.join('  ·  ');
+}
+
+// ---------------------------------------------------------------- texture UI
+$('btnImportImg').addEventListener('click', () => $('fileImg').click());
+$('fileImg').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) openImage(f); e.target.value = ''; });
+document.querySelectorAll('[data-preset]').forEach((b) => b.addEventListener('click', () => setPreset(b.dataset.preset)));
+$('btnAutoLevels').addEventListener('click', () => {
+  if (!analysis) return;
+  ctlInputs.black(analysis.p02, false);
+  ctlInputs.white(Math.max(analysis.p02 + 0.05, analysis.p98 + 1 / 64), false);
+  saveParams();
+  computeHeight(); displaceNow();
+});
+$('btnSuggestRes').addEventListener('click', () => { if (analysis) ctlInputs.resolution(suggestedRes(), true); });
+
+function openImage(file) {
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => { setImage(img, file.name); URL.revokeObjectURL(url); };
+  img.onerror = () => setStatus('Could not read image ' + file.name);
+  img.src = url;
+}
+
+// ---------------------------------------------------------------- files
+$('btnImportStl').addEventListener('click', () => $('fileStl').click());
+$('fileStl').addEventListener('change', async (e) => { const f = e.target.files[0]; if (f) loadSTL(await f.arrayBuffer(), f.name); e.target.value = ''; });
+$('btnExportStl').addEventListener('click', exportSTL);
+
+function exportSTL() {
+  if (!workMesh) return;
+  busy('Exporting STL…', () => {
+    model.updateMatrixWorld(true);
+    const data = new STLExporter().parse(workMesh, { binary: true });
+    const blob = new Blob([data], { type: 'model/stl' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (base.name || 'model').replace(/\.stl$/i, '') + '_textured.stl';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  });
+}
+
+window.addEventListener('dragover', (e) => { e.preventDefault(); $('drop').classList.remove('hidden'); });
+window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) $('drop').classList.add('hidden'); });
+window.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  $('drop').classList.add('hidden');
+  for (const f of e.dataTransfer.files) {
+    if (/\.stl$/i.test(f.name)) await loadSTL(await f.arrayBuffer(), f.name);
+    else if (f.type.startsWith('image/')) openImage(f);
+  }
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.target.matches('input, select, textarea')) return;
+  const k = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && k === 'o') { e.preventDefault(); $('fileStl').click(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === 's') { e.preventDefault(); exportSTL(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === 'a') { e.preventDefault(); selectAll(); return; }
+  if (e.ctrlKey || e.metaKey) return;
+  if (k === 's') setTool('select');
+  else if (k === 'w') setTool('translate');
+  else if (k === 'e') setTool('rotate');
+  else if (k === 'r') setTool('scale');
+  else if (k === 'f') frame();
+  else if (k === 'i') selectInvert();
+  else if (k === 'escape') selectClear();
+});
+
+// Exposed for automated testing.
+window.__txtur = { mesh: { subdivide }, get base() { return base; }, loadSTL, setPreset, selectAll, params, get work() { return work; }, get selected() { return selected; }, select: (ids) => { selected = new Set(ids); return rebuildNow(); }, exportSTL };
+
+updateLight();
+updateStats();
+setTool('select');

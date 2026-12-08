@@ -1,0 +1,61 @@
+# TXTUR_MKR
+
+A desktop surface texturing tool for 3D-print models. Import an STL, pick one or
+more surfaces, import a texture image (or use a built-in pattern), and the
+texture is applied as real geometry (displacement) that you can export back to STL.
+
+## Features
+
+- **STL import** (binary or ASCII), drag & drop or `Ctrl+O`. Models are centred on the build plate.
+- **Viewport** with orbit camera, directional key light (azimuth / elevation / intensity, optional "follow camera"), ambient light, shadows and a grid.
+- **Gumball** (move `W`, rotate `E`, scale `R`) to place the model. Export applies the transform.
+- **Surface selector** (`S`): click a surface to select it, Shift/Ctrl+click to add or toggle, Alt+click to remove, `Ctrl+A` all, `I` invert, `Esc` clear. A surface is a connected group of facets whose normals differ by less than the *Angle* setting (default 30°), so a cylinder wall or a flat face is one surface.
+- **Texture panel**
+  - Import any image (PNG/JPG/…), or use presets: knurl, hex, leather, noise, ribs, dots.
+  - **Analysis**: histogram, range, contrast, detail level, tileable-edge check, detected repeat period and feature size (in px and in mm at the current scale), and a suggested mesh resolution.
+  - Processing: channel, black/white point, gamma, smoothing, invert, *Auto levels*.
+  - **Mapping**: triplanar, planar, cylindrical or spherical projection; tile size (mm), aspect, rotation, offset.
+  - **Displacement**: bump height (mm, negative = engrave), mid level, edge falloff distance (mm) and curve, mesh resolution.
+- **Real-time preview**: all sliders update the displaced mesh live.
+- **Watertight output**: the selected area is refined with conforming longest-edge subdivision (no T-junctions or cracks), and vertices on the selection border never move, so the exported STL is as closed as the input.
+- **Export STL** (`Ctrl+S`) writes `<name>_textured.stl`.
+
+## Install and run
+
+Requires [Node.js](https://nodejs.org) 18 or newer and Git.
+
+```bash
+git clone https://github.com/Blastpheem/TXTUR_MKR.git
+cd TXTUR_MKR
+npm run setup      # installs dependencies, builds the app, creates a desktop shortcut
+```
+
+After that, double-click **TXTUR_MKR** on your desktop. Other commands:
+
+| Command | What it does |
+| --- | --- |
+| `npm run app` | Build and launch the desktop app |
+| `npm start` | Launch the desktop app (uses the last build) |
+| `npm run dev` | Browser dev server with hot reload (http://localhost:5173) |
+| `npm run shortcut` | (Re)create the desktop shortcut |
+| `npm test` | Unit tests for meshing, texture analysis and displacement |
+
+The shortcut is a `.lnk` on Windows, a small `TXTUR_MKR.app` launcher on macOS and a `.desktop` file on Linux.
+
+## Tips
+
+- Mesh resolution is the longest edge allowed in the textured area. Use *Suggest resolution* after setting the scale; smaller values give crisper texture and bigger files.
+- Use **Cylindrical** projection for round walls (no seams from triplanar blending), **Planar** for a single flat or gently curved face.
+- Edge falloff fades the texture to zero near the selection border, so textured and plain areas meet smoothly.
+
+## Project layout
+
+```
+electron/main.cjs        Electron window
+src/main.js              UI, viewport, selection, gumball, lighting
+src/mesh.js              welding, surface detection, subdivision, boundary distances
+src/texture.js           height-map processing, analysis, presets
+src/displace.js          projection and displacement
+scripts/create-shortcut.cjs  desktop shortcut for Windows / macOS / Linux
+tests/                   node:test unit tests
+```
