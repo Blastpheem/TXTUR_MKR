@@ -83,3 +83,31 @@ test('texture analysis finds the repeat period of a striped preset', () => {
   assert.ok(Math.abs(a.x.period - 25.6) <= 1.5, `period ${a.x.period}`);
   assert.ok(sample(preset('stripes', 256), 0.3, 0.7) >= 0);
 });
+
+import { makeSeamless } from '../src/texture.js';
+test('smart tiling removes the seam of a non-tileable image', () => {
+  const w = 200, h = 120, d = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) d[y * w + x] = (x / w) * 0.7 + (y / h) * 0.3; // ramp: big seam
+  const raw = { data: d, w, h };
+  assert.equal(analyze(raw).tileable, 'poor');
+  const s = makeSeamless(raw, 0.2);
+  assert.equal(analyze(s).tileable, 'good');
+});
+
+test('auto projection detects a cylinder wall and its axis', () => {
+  const soup = [];
+  const n = 64, r = 10, H = 30;
+  for (let i = 0; i < n; i++) {
+    const a0 = (2 * Math.PI * i) / n, a1 = (2 * Math.PI * (i + 1)) / n;
+    // Cylinder along X.
+    const p = (a, z) => [z, r * Math.cos(a), r * Math.sin(a)];
+    soup.push(...p(a0, 0), ...p(a1, 0), ...p(a1, H), ...p(a0, 0), ...p(a1, H), ...p(a0, H));
+  }
+  const { positions, indices } = weld(new Float32Array(soup));
+  const triSel = new Uint8Array(indices.length / 3).fill(1);
+  const region = regionInfo(positions, indices, triSel);
+  const f = projectionFrame(positions, region);
+  assert.equal(f.shape, 'cylindrical');
+  assert.ok(Math.abs(Math.abs(f.axis[0]) - 1) < 1e-3);
+  assert.ok(Math.abs(f.radius - r) < 0.2);
+});

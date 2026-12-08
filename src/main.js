@@ -6,7 +6,7 @@ import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { computeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import { weld, detectSurfaces, subdivide, regionInfo } from './mesh.js';
 import { toGrey, processHeight, analyze, preset, toRGBA, MAX_SIZE } from './texture.js';
-import { displace, projectionFrame } from './displace.js';
+import { displace, projectionFrame, resolveProjection } from './displace.js';
 import { zipStore } from './zip.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
@@ -15,17 +15,23 @@ const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
-  black: 0, white: 1, gamma: 1, blur: 0, invert: false, channel: 'luma',
-  projection: 'triplanar', scale: 10, aspect: 1, rotation: 0, offsetU: 0, offsetV: 0, blendSharpness: 4,
+  seamless: true, seamBlend: 0.15, black: 0, white: 1, gamma: 1, blur: 0, invert: false, channel: 'luma',
+  projection: 'auto', fitWrap: true, autoRes: true, scale: 10, aspect: 1, rotation: 0, offsetU: 0, offsetV: 0, blendSharpness: 4,
   height: 0.6, midlevel: 0, falloff: 2, falloffCurve: 'smooth', resolution: 0.5,
   lightAz: 40, lightEl: 45, lightInt: 2.6, ambient: 0.55, lightFollow: false, shadows: true, matColor: '#c9ccd1',
 };
 const params = { ...DEFAULTS };
-try { Object.assign(params, JSON.parse(localStorage.getItem('txtur-params') || '{}')); } catch { /* ignore */ }
+try {
+  const saved = JSON.parse(localStorage.getItem('txtur-params') || '{}');
+  // v2 defaults: smart tiling and auto projection/resolution on.
+  if (!saved.v2) Object.assign(saved, { projection: 'auto', seamless: true, fitWrap: true, autoRes: true, v2: true });
+  Object.assign(params, saved);
+} catch { /* ignore */ }
+params.v2 = true;
 const saveParams = () => { try { localStorage.setItem('txtur-params', JSON.stringify(params)); } catch { /* storage unavailable */ } };
 
-const HEIGHT_KEYS = new Set(['black', 'white', 'gamma', 'blur', 'invert']);
-const DISP_KEYS = new Set(['projection', 'scale', 'aspect', 'rotation', 'offsetU', 'offsetV', 'blendSharpness', 'height', 'midlevel', 'falloff', 'falloffCurve']);
+const HEIGHT_KEYS = new Set(['seamless', 'seamBlend', 'black', 'white', 'gamma', 'blur', 'invert']);
+const DISP_KEYS = new Set(['projection', 'scale', 'aspect', 'rotation', 'offsetU', 'offsetV', 'blendSharpness', 'height', 'midlevel', 'falloff', 'falloffCurve', 'fitWrap']);
 const LIGHT_KEYS = new Set(['lightAz', 'lightEl', 'lightInt', 'ambient', 'lightFollow', 'shadows', 'matColor']);
 
 // ---------------------------------------------------------------- scene
@@ -70,7 +76,7 @@ scene.add(shadowCatcher);
 const model = new THREE.Group(); // gumball target
 scene.add(model);
 
-const material = new THREE.MeshStandardMaterial({ color: params.matColor, roughness: 0.55, metalness: 0.05, flatShading: true });
+const material = new THREE.MeshStandardMaterial({ color: params.matColor, roughness: 0.55, metalness: 0.05, flatShading: false });
 let workMesh = null;
 const pickMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ visible: false }));
 pickMesh.raycast = acceleratedRaycast;
@@ -166,7 +172,7 @@ bindSelect('projection', 'projection');
 bindSelect('falloffCurve', 'falloffCurve');
 bindSelect('channel', 'channel');
 bindSelect('matColor', 'matColor');
-for (const id of ['invert', 'lightFollow', 'shadows']) {
+for (const id of ['invert', 'lightFollow', 'shadows', 'seamless', 'fitWrap', 'autoRes']) {
   const el = $(id);
   el.checked = !!params[id];
   el.addEventListener('change', () => { params[id] = el.checked; onParam(id); });
@@ -176,13 +182,21 @@ function onParam(k) {
   saveParams();
   if (k === 'channel') { if (srcImage) setImage(srcImage, texLabel); return; }
   if (HEIGHT_KEYS.has(k)) { scheduleHeight(); return; }
-  if (DISP_KEYS.has(k)) { if (k === 'projection') updateBlendVisibility(); scheduleDisplace(); updateStats(); return; }
-  if (k === 'resolution') { scheduleRebuild(); updateStats(); return; }
+  if (DISP_KEYS.has(k)) {
+    if (k === 'projection') updateBlendVisibility();
+    scheduleDisplace(); updateStats();
+    if (k === 'scale') maybeAutoRebuild();
+    return;
+  }
+  if (k === 'resolution') { if (params.autoRes) { params.autoRes = false; $('autoRes').checked = false; saveParams(); } scheduleRebuild(); updateStats(); return; }
+  if (k === 'autoRes') { scheduleRebuild(); return; }
   if (LIGHT_KEYS.has(k)) { updateLight(); return; }
 }
 
 function updateBlendVisibility() {
-  document.querySelector('[data-key=blendSharpness]').style.display = params.projection === 'triplanar' ? '' : 'none';
+  const proj = resolveProjection(params, work && work.frame);
+  document.querySelector('[data-key=blendSharpness]').style.display = proj === 'triplanar' ? '' : 'none';
+  $('fitWrapRow').style.display = proj === 'cylindrical' || proj === 'spherical' ? '' : 'none';
 }
 updateBlendVisibility();
 
@@ -313,23 +327,53 @@ function rebuildNow() {
     const triSel = new Uint8Array(nt);
     for (let t = 0; t < nt; t++) triSel[t] = selected.has(base.surfaceOf[t]) ? 1 : 0;
     let m = { positions: base.positions, indices: base.indices, triSel, triSurf: base.surfaceOf, limited: false };
-    if (heightMap && selected.size) m = subdivide(base.positions, base.indices, triSel, base.surfaceOf, params.resolution);
+    if (heightMap && selected.size) {
+      if (params.autoRes) ctlInputs.resolution(autoResolution(triSel), false);
+      builtForScale = params.scale;
+      m = subdivide(base.positions, base.indices, triSel, base.surfaceOf, params.resolution, TRI_BUDGET);
+    }
     const region = regionInfo(m.positions, m.indices, m.triSel);
     const frameP = projectionFrame(m.positions, region);
-    work = { ...m, region, frame: frameP };
 
-    const nv = m.positions.length / 3;
+    // Display mesh: vertices are split where surfaces meet so that smooth
+    // shading stays inside a surface and CAD edges stay crisp.
+    const nwv = m.positions.length / 3, ntr = m.indices.length / 3;
+    const firstSurf = new Int32Array(nwv).fill(-1), firstDisp = new Uint32Array(nwv);
+    const extra = new Map();
+    const dispIndex = new Uint32Array(m.indices.length);
+    const toWork = [];
+    for (let t = 0; t < ntr; t++) {
+      const sid = m.triSurf[t];
+      for (let c = 0; c < 3; c++) {
+        const v = m.indices[t * 3 + c];
+        let d;
+        if (firstSurf[v] === -1) { firstSurf[v] = sid; d = firstDisp[v] = toWork.length; toWork.push(v); }
+        else if (firstSurf[v] === sid) d = firstDisp[v];
+        else {
+          const k = v * base.count + sid;
+          d = extra.get(k);
+          if (d === undefined) { d = toWork.length; toWork.push(v); extra.set(k, d); }
+        }
+        dispIndex[t * 3 + c] = d;
+      }
+    }
+    work = { ...m, region, frame: frameP, toWork: Uint32Array.from(toWork), scratch: new Float32Array(nwv * 3) };
+
     const geo = new THREE.BufferGeometry();
-    const pos = new THREE.BufferAttribute(new Float32Array(nv * 3), 3);
+    const pos = new THREE.BufferAttribute(new Float32Array(toWork.length * 3), 3);
     pos.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('position', pos);
-    geo.setIndex(new THREE.BufferAttribute(m.indices, 1));
+    const nrm = new THREE.BufferAttribute(new Float32Array(toWork.length * 3), 3);
+    nrm.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('normal', nrm);
+    geo.setIndex(new THREE.BufferAttribute(dispIndex, 1));
     if (workMesh) { model.remove(workMesh); workMesh.geometry.dispose(); }
     workMesh = new THREE.Mesh(geo, material);
     workMesh.castShadow = workMesh.receiveShadow = true;
     model.add(workMesh);
     material.wireframe = wire;
     updateSelectionHighlight();
+    updateBlendVisibility();
     displaceNow();
     updateLight();
     updateStats();
@@ -367,10 +411,44 @@ function scheduleDisplace() {
   dispQueued = true;
   requestAnimationFrame(() => { dispQueued = false; displaceNow(); });
 }
+const TRI_BUDGET = 3_500_000;
+let builtForScale = 0;
+
+/** Mesh resolution fine enough for the texture, capped by the triangle budget. */
+function autoResolution(triSel) {
+  let area = 0;
+  const P = base.positions, I = base.indices;
+  for (let t = 0; t < triSel.length; t++) {
+    if (!triSel[t]) continue;
+    const a = I[t * 3] * 3, b = I[t * 3 + 1] * 3, c = I[t * 3 + 2] * 3;
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2];
+    const vx = P[c] - P[a], vy = P[c + 1] - P[a + 1], vz = P[c + 2] - P[a + 2];
+    area += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
+  }
+  // Longest-edge bisection gives roughly area / (0.23 · res²) triangles.
+  const minRes = Math.sqrt(area / (0.23 * TRI_BUDGET * 0.85));
+  // 0.08 mm is below what FDM/resin printers resolve; finer only bloats files.
+  return +Math.min(5, Math.max(0.08, suggestedRes(), minRes)).toFixed(3);
+}
+
+/** With auto resolution, re-mesh when the tile size changed a lot. */
+function maybeAutoRebuild() {
+  if (!params.autoRes || !builtForScale || !heightMap || !selected.size) return;
+  const r = params.scale / builtForScale;
+  if (r < 0.8 || r > 1.25) scheduleRebuild();
+}
+
 function displaceNow() {
   if (!work || !workMesh) return;
   const attr = workMesh.geometry.getAttribute('position');
-  displace(attr.array, work.positions, work.region, work.frame, heightMap, params);
+  const src = work.scratch;
+  displace(src, work.positions, work.region, work.frame, heightMap, params);
+  const dst = attr.array, tw = work.toWork;
+  for (let i = 0; i < tw.length; i++) {
+    const j = tw[i] * 3;
+    dst[i * 3] = src[j]; dst[i * 3 + 1] = src[j + 1]; dst[i * 3 + 2] = src[j + 2];
+  }
+  workMesh.geometry.computeVertexNormals();
   selMesh.material.opacity = heightMap && params.height ? 0.12 : 0.3;
   attr.needsUpdate = true;
   workMesh.geometry.computeBoundingBox();
@@ -410,7 +488,7 @@ function textureChanged(label) {
   const had = !!heightMap;
   computeHeight();
   drawPreview($('cvSource'), srcCanvas);
-  if (!had) rebuildNow(); else displaceNow();
+  if (!had || params.autoRes) rebuildNow(); else displaceNow();
 }
 
 function computeHeight() {
@@ -476,14 +554,15 @@ function updateStats() {
 function suggestedRes() {
   if (!analysis || !heightMap) return params.resolution;
   const feat = Math.max(1, Math.min(analysis.x.corr, analysis.y.corr)) * 2;
-  return Math.min(5, Math.max(0.05, (feat * params.scale) / heightMap.w / 3));
+  return Math.min(5, Math.max(0.05, (feat * params.scale) / heightMap.w / 4));
 }
 
 function updateMeshInfo() {
   const el = $('meshInfo');
   if (!work) { el.textContent = ''; return; }
   const nt = work.indices.length / 3;
-  el.textContent = `Output: ${nt.toLocaleString()} triangles${work.limited ? ' (triangle budget reached: raise resolution value or select less)' : ''}`;
+  const proj = resolveProjection(params, work.frame);
+  el.textContent = `Output: ${nt.toLocaleString()} triangles · projection: ${proj}${params.projection === 'auto' ? ' (auto)' : ''}${work.limited ? ' · triangle budget reached: raise the resolution value or select less' : ''}`;
   setStatus();
 }
 

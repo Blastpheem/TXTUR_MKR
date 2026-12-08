@@ -71,6 +71,8 @@
           <button id="btnAutoLevels" class="wide" title="Stretch levels to the 2–98% range">Auto levels</button>
           <button id="btnSuggestRes" class="wide" title="Set mesh resolution fine enough for the texture features at the current scale">Suggest resolution</button>
         </div>
+        <label class="check" title="Cross-fades the image edges so tiles join without visible seams"><input type="checkbox" id="seamless" /> Smart tiling (seamless edges)</label>
+        <div class="ctl" data-key="seamBlend" data-min="0.02" data-max="0.45" data-step="0.01" data-label="Seam blend width"></div>
         <label class="ctl"><span>Channel</span>
           <select id="channel"><option value="luma">Luminance</option><option value="r">Red</option><option value="g">Green</option><option value="b">Blue</option></select>
         </label>
@@ -85,9 +87,10 @@
         <h2>Mapping</h2>
         <label class="ctl"><span>Projection</span>
           <select id="projection">
+            <option value="auto">Auto (detect shape)</option>
             <option value="triplanar">Triplanar (any shape)</option>
             <option value="planar">Planar (selection normal)</option>
-            <option value="cylindrical">Cylindrical (Z axis)</option>
+            <option value="cylindrical">Cylindrical (detected axis)</option>
             <option value="spherical">Spherical</option>
           </select>
         </label>
@@ -96,6 +99,7 @@
         <div class="ctl" data-key="rotation" data-min="-180" data-max="180" data-step="1" data-label="Rotation" data-unit="°"></div>
         <div class="ctl" data-key="offsetU" data-min="0" data-max="1" data-step="0.01" data-label="Offset U"></div>
         <div class="ctl" data-key="offsetV" data-min="0" data-max="1" data-step="0.01" data-label="Offset V"></div>
+        <label class="check" id="fitWrapRow" title="Adjusts the tile size slightly so a whole number of tiles fits around the part (no seam where the texture wraps)"><input type="checkbox" id="fitWrap" /> Fit whole tiles around</label>
         <div class="ctl" data-key="blendSharpness" data-min="1" data-max="16" data-step="0.5" data-label="Triplanar blend"></div>
       </section>
 
@@ -107,6 +111,7 @@
         <label class="ctl"><span>Falloff curve</span>
           <select id="falloffCurve"><option value="smooth">Smooth</option><option value="linear">Linear</option><option value="sharp">Sharp</option></select>
         </label>
+        <label class="check" title="Picks the mesh resolution from the texture detail and tile size"><input type="checkbox" id="autoRes" /> Auto resolution</label>
         <div class="ctl" data-key="resolution" data-min="0.05" data-max="5" data-step="0.01" data-label="Mesh resolution" data-unit="mm" data-log="1"></div>
         <div id="meshInfo" class="muted"></div>
       </section>

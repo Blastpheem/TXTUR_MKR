@@ -2,7 +2,7 @@
 // gamma, blur, invert), analysis (histogram, stats, tileability, feature
 // period) and bilinear tiled sampling.
 
-export const MAX_SIZE = 1024;
+export const MAX_SIZE = 2048;
 
 /** Convert RGBA pixels to a Float32 grey map in [0,1]. */
 export function toGrey(rgba, w, h, channel = 'luma') {
@@ -45,10 +45,45 @@ function boxBlur(src, w, h, r) {
 }
 
 /**
+ * Smart tiling: make a map seamless by cross-fading a band at the end of
+ * each axis into the start of that axis and cropping the band off. Unlike a
+ * half-offset blend this leaves the middle of the image untouched (no
+ * ghosting). band is a fraction of the size (0.02–0.45).
+ */
+export function makeSeamless(map, band = 0.15) {
+  let { data, w, h } = map;
+  const ease = (t) => t * t * (3 - 2 * t);
+  const bx = Math.max(1, Math.min(Math.floor(w * band), Math.floor(w / 2) - 1));
+  const nw = w - bx;
+  let out = new Float32Array(nw * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < nw; x++) {
+      let v = data[y * w + x];
+      if (x < bx) { const t = ease((x + 0.5) / bx); v = data[y * w + nw + x] * (1 - t) + v * t; }
+      out[y * nw + x] = v;
+    }
+  }
+  data = out; w = nw;
+  const by = Math.max(1, Math.min(Math.floor(h * band), Math.floor(h / 2) - 1));
+  const nh = h - by;
+  out = new Float32Array(w * nh);
+  for (let y = 0; y < nh; y++) {
+    const t = y < by ? ease((y + 0.5) / by) : 1;
+    for (let x = 0; x < w; x++) {
+      let v = data[y * w + x];
+      if (t < 1) v = data[(nh + y) * w + x] * (1 - t) + v * t;
+      out[y * w + x] = v;
+    }
+  }
+  return { data: out, w, h: nh };
+}
+
+/**
  * Apply processing settings to a raw grey map.
- * opts: { black, white, gamma, invert, blur }
+ * opts: { seamless, seamBlend, black, white, gamma, invert, blur }
  */
 export function processHeight(raw, opts) {
+  if (opts.seamless) raw = makeSeamless(raw, opts.seamBlend ?? 0.15);
   const { w, h } = raw;
   let d = raw.data;
   const blur = Math.round(opts.blur || 0);
