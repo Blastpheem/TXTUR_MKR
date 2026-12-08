@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TXTUR_MKR</title>
+  <meta name="claude:search" content="A 3D surface texturing tool for STL models. Import an STL, select one or more surfaces in a lit 3D viewport with a gumball, load a texture image or pattern, and tune scale, rotation, bump height and edge falloff with live displacement. Export the textured mesh for 3D printing. Similar to displacement or knurling tools in slicers and CAD." />
   <link rel="icon" href="./favicon.png" />
   <link rel="stylesheet" href="/src/style.css" />
 </head>
@@ -13,6 +14,7 @@
     <div class="group">
       <button id="btnImportStl" class="primary" title="Import STL (Ctrl+O)">Import STL</button>
       <button id="btnExportStl" disabled title="Export textured STL (Ctrl+S)">Export STL</button>
+      <button id="btnInstall" class="hidden" title="Install as a desktop app from the Claude desktop app"></button>
     </div>
     <div class="group" id="toolGroup">
       <span class="label">Tool</span>

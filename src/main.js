@@ -7,6 +7,7 @@ import { computeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import { weld, detectSurfaces, subdivide, regionInfo } from './mesh.js';
 import { toGrey, processHeight, analyze, preset, toRGBA, MAX_SIZE } from './texture.js';
 import { displace, projectionFrame } from './displace.js';
+import { zipStore } from './zip.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 
@@ -21,7 +22,7 @@ const DEFAULTS = {
 };
 const params = { ...DEFAULTS };
 try { Object.assign(params, JSON.parse(localStorage.getItem('txtur-params') || '{}')); } catch { /* ignore */ }
-const saveParams = () => localStorage.setItem('txtur-params', JSON.stringify(params));
+const saveParams = () => { try { localStorage.setItem('txtur-params', JSON.stringify(params)); } catch { /* storage unavailable */ } };
 
 const HEIGHT_KEYS = new Set(['black', 'white', 'gamma', 'blur', 'invert']);
 const DISP_KEYS = new Set(['projection', 'scale', 'aspect', 'rotation', 'offsetU', 'offsetV', 'blendSharpness', 'height', 'midlevel', 'falloff', 'falloffCurve']);
@@ -272,7 +273,8 @@ function loadSTL(buffer, name) {
     const size = Math.pow(10, Math.ceil(Math.log10(diag * 1.5)));
     grid.scale.setScalar(size / 200);
     shadowCatcher.scale.setScalar(size);
-    if (!localStorage.getItem('txtur-params')) ctlInputs.resolution(Math.max(0.1, +(diag / 300).toFixed(2)), false);
+    let stored = null; try { stored = localStorage.getItem('txtur-params'); } catch { /* ignore */ }
+    if (!stored) ctlInputs.resolution(Math.max(0.1, +(diag / 300).toFixed(2)), false);
 
     $('empty').classList.add('hidden');
     $('btnExportStl').disabled = false;
@@ -623,15 +625,38 @@ $('btnImportStl').addEventListener('click', () => $('fileStl').click());
 $('fileStl').addEventListener('change', async (e) => { const f = e.target.files[0]; if (f) loadSTL(await f.arrayBuffer(), f.name); e.target.value = ''; });
 $('btnExportStl').addEventListener('click', exportSTL);
 
+// When hosted as a Claude artifact, saving goes through the `downloads`
+// capability (STL is not an allowed extension there, so it is zipped).
+let downloads = null;
+const host = window.claude;
+if (host && typeof host.use === 'function') {
+  host.use('downloads').then((d) => { downloads = d; }).catch(() => {});
+  host.use('desktop').then(async (d) => {
+    if (!d || !d.install) return;
+    const st = await d.install.state();
+    const btn = $('btnInstall');
+    if (st === 'available') { btn.textContent = 'Install app'; btn.onclick = () => d.install.request().catch(() => {}); btn.classList.remove('hidden'); }
+    else if (st === 'installed' && d.install.open) { btn.textContent = 'Open desktop app'; btn.onclick = () => d.install.open(); btn.classList.remove('hidden'); }
+  }).catch(() => {});
+}
+
 function exportSTL() {
   if (!workMesh) return;
   busy('Exporting STL…', () => {
     model.updateMatrixWorld(true);
     const data = new STLExporter().parse(workMesh, { binary: true });
-    const blob = new Blob([data], { type: 'model/stl' });
+    const stem = (base.name || 'model').replace(/\.stl$/i, '') + '_textured';
+    if (downloads) {
+      const zip = zipStore([{ name: stem + '.stl', data: new Uint8Array(data.buffer || data) }]);
+      downloads.save({ filename: stem + '.zip', data: zip })
+        .then(() => setStatus(`Saved ${stem}.zip (contains ${stem}.stl)`))
+        .catch((e) => setStatus(e && e.code === 'declined' ? 'Export cancelled' : 'Export failed: ' + ((e && e.message) || e)));
+      return;
+    }
+    if (host) { setStatus('Saving files is not available in this view'); return; }
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = (base.name || 'model').replace(/\.stl$/i, '') + '_textured.stl';
+    a.href = URL.createObjectURL(new Blob([data], { type: 'model/stl' }));
+    a.download = stem + '.stl';
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   });
