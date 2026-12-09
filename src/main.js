@@ -5,7 +5,7 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { computeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import { weld, detectSurfaces, subdivide, regionInfo, faceNormals } from './mesh.js';
 import { smoothFalloffDistance, selectionSamples } from './edgesmooth.js';
-import { triangleAdjacency, triangleCentroids, floodSelect, growShrink, dilateByDistance, cleanSelectionEdge } from './select.js';
+import { triangleAdjacency, triangleCentroids, floodSelect, growShrink, dilateByDistance, cleanSelectionEdge, remapSelection } from './select.js';
 import { editHeight, prepareTile, refinePeriod, analyze, preset, toRGBA, greyFromPixels, downsampleArea, buildPyramid } from './texture.js';
 import { decode as decodePng } from 'fast-png';
 import { displace, projectionFrame, resolveProjection } from './displace.js';
@@ -362,7 +362,7 @@ async function loadSTEP(buffer, name) {
   stepSource = { bytes, name };
   return tessellateStep();
 }
-async function tessellateStep() {
+async function tessellateStep(keep = false) {
   if (!stepSource) return;
   $('btnRemesh').classList.remove('attention');
   try {
@@ -371,7 +371,7 @@ async function tessellateStep() {
     stepSource.solids = r.solids;
     stepSource.tris = r.soup.length / 9;
     updateModelInfo();
-    return loadModel(r.soup, stepSource.name, r.faceOf);
+    return loadModel(r.soup, stepSource.name, r.faceOf, keep);
   } catch (e) {
     setStatus('STEP import failed: ' + (e && e.message ? e.message : e));
   }
@@ -384,7 +384,7 @@ function updateModelInfo() {
 }
 
 /** Common path for STL and STEP: centre, weld, refine, detect surfaces. */
-function loadModel(soup, name, faceOfSoup) {
+function loadModel(soup, name, faceOfSoup, keep = false) {
   return busy('Preparing model…', () => {
     // Center on XY, sit on Z=0.
     const box = new THREE.Box3().setFromArray(soup);
@@ -397,9 +397,13 @@ function loadModel(soup, name, faceOfSoup) {
     const welded = weld(shifted, Math.max(1e-6, diag * 1e-6));
     welded.diag = diag;
     welded.cadFace = faceOfSoup ? Int32Array.from(welded.triOrig, (t) => faceOfSoup[t]) : null;
-    model.position.set(0, 0, 0); model.rotation.set(0, 0, 0); model.scale.set(1, 1, 1);
-    params.selDetail = 0; // automatic for each new model
-    sel = null;
+    if (!keep) {
+      // A new part: reset placement, selection and the automatic detail.
+      // A STEP re-mesh keeps all three (the selection is carried over).
+      model.position.set(0, 0, 0); model.rotation.set(0, 0, 0); model.scale.set(1, 1, 1);
+      params.selDetail = 0;
+      sel = null;
+    }
     buildBase(welded, name);
 
     // Grid and default resolution sized to the model.
@@ -413,7 +417,7 @@ function loadModel(soup, name, faceOfSoup) {
     $('empty').classList.add('hidden');
     $('btnExportStl').disabled = false;
     updateModelInfo();
-  }).then(() => rebuildNow()).then(() => { frame(); setTool(tool); });
+  }).then(() => rebuildNow()).then(() => { if (!keep) frame(); setTool(tool); });
 }
 
 /** Re-run base preparation (e.g. after a selection-detail change). */
@@ -428,6 +432,10 @@ function prepareBase(welded, name) {
  */
 function buildBase(welded, name) {
   const diag = welded.diag;
+  // Same part re-made (new selection detail, STEP re-mesh): keep the
+  // selection by carrying it over to the new triangles.
+  const prev = base && sel && sel.length === base.indices.length / 3 && sel.some((v) => v) && (base.welded === welded || (base.name === name && Math.abs(base.welded.diag - diag) < 0.01 * Math.max(1, diag)))
+    ? { centroids: base.centroids, normals: base.normals, sel, detail: base.detail } : null;
   const nt0 = welded.indices.length / 3;
   let detail = params.selDetail > 0 ? params.selDetail : diag / 150;
   const all = new Uint8Array(nt0).fill(1);
@@ -443,6 +451,7 @@ function buildBase(welded, name) {
   base.adj = triangleAdjacency(base.indices, base.positions.length / 3);
   base.centroids = triangleCentroids(base.positions, base.indices);
   base.scratch = new Uint32Array(base.indices.length / 3);
+  sel = prev ? remapSelection(prev.centroids, prev.normals, prev.sel, base.centroids, base.normals, Math.max(prev.detail, detail)) : null;
   detect();
 
     const pg = new THREE.BufferGeometry();
@@ -1551,7 +1560,7 @@ function openImage(file) {
 // ---------------------------------------------------------------- files
 $('btnImportStl').addEventListener('click', () => $('fileStl').click());
 $('fileStl').addEventListener('change', async (e) => { const f = e.target.files[0]; if (f) openModel(f); e.target.value = ''; });
-$('btnRemesh').addEventListener('click', () => tessellateStep());
+$('btnRemesh').addEventListener('click', () => tessellateStep(true));
 async function openModel(f) {
   if (/\.(step|stp)$/i.test(f.name)) {
     if (host) {

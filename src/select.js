@@ -167,3 +167,41 @@ export function cleanSelectionEdge(sel, adj, normals, cand, creaseDeg = 30, pass
   }
   return flipped;
 }
+
+/**
+ * Carry a selection over to a re-made mesh of the same part (new selection
+ * detail, or a STEP re-mesh): each new triangle takes the state of the
+ * nearest old triangle facing the same way.
+ */
+export function remapSelection(oldC, oldN, oldSel, newC, newN, cell) {
+  const no = oldSel.length, nn = newC.length / 3;
+  const out = new Uint8Array(nn);
+  const inv = 1 / cell;
+  const key = (x, y, z) => `${Math.floor(x * inv)},${Math.floor(y * inv)},${Math.floor(z * inv)}`;
+  const grid = new Map();
+  for (let t = 0; t < no; t++) {
+    const k = key(oldC[t * 3], oldC[t * 3 + 1], oldC[t * 3 + 2]);
+    let l = grid.get(k);
+    if (!l) grid.set(k, (l = []));
+    l.push(t);
+  }
+  for (let t = 0; t < nn; t++) {
+    const x = newC[t * 3], y = newC[t * 3 + 1], z = newC[t * 3 + 2];
+    const cx = Math.floor(x * inv), cy = Math.floor(y * inv), cz = Math.floor(z * inv);
+    let best = -1, bd = Infinity;
+    for (let r = 1; r <= 3 && best < 0; r++) {
+      for (let a = cx - r; a <= cx + r; a++) for (let b = cy - r; b <= cy + r; b++) for (let c = cz - r; c <= cz + r; c++) {
+        const l = grid.get(`${a},${b},${c}`);
+        if (!l) continue;
+        for (const o of l) {
+          if (oldN[o * 3] * newN[t * 3] + oldN[o * 3 + 1] * newN[t * 3 + 1] + oldN[o * 3 + 2] * newN[t * 3 + 2] < 0.5) continue;
+          const dx = oldC[o * 3] - x, dy = oldC[o * 3 + 1] - y, dz = oldC[o * 3 + 2] - z;
+          const d = dx * dx + dy * dy + dz * dz;
+          if (d < bd) { bd = d; best = o; }
+        }
+      }
+    }
+    if (best >= 0) out[t] = oldSel[best];
+  }
+  return out;
+}
