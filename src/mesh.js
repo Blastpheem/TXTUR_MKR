@@ -273,17 +273,42 @@ export function regionInfo(positions, indices, triSel) {
 
   // Dijkstra from all boundary vertices.
   const dist = new Float32Array(nv).fill(Infinity);
+  const src = new Int32Array(nv).fill(-1); // nearest boundary vertex
   const heap = new MinHeap(nv);
-  for (let v = 0; v < nv; v++) if (boundary[v]) { dist[v] = 0; heap.push(v, 0); }
+  for (let v = 0; v < nv; v++) if (boundary[v]) { dist[v] = 0; src[v] = v; heap.push(v, 0); }
   while (heap.size) {
     const [v, d] = heap.pop();
     if (d > dist[v]) continue;
     for (let i = start[v]; i < start[v + 1]; i++) {
       const u = adj[i], nd = d + len[i];
-      if (nd < dist[u]) { dist[u] = nd; heap.push(u, nd); }
+      if (nd < dist[u]) { dist[u] = nd; src[u] = src[v]; heap.push(u, nd); }
     }
   }
-  return { inSel, boundary, normals, dist };
+  // Path length along mesh edges zig-zags on a grid, which shows as ripples
+  // in the falloff. Use the straight-line distance to the nearest border
+  // vertex instead: start from the one the path search found, then let each
+  // vertex try its neighbours' border vertices (a few sweeps). The path
+  // length still bounds it from below by a third, so distances stay honest
+  // around tight bends.
+  const e2 = (v, s) => {
+    const dx = positions[v * 3] - positions[s * 3], dy = positions[v * 3 + 1] - positions[s * 3 + 1], dz = positions[v * 3 + 2] - positions[s * 3 + 2];
+    return Math.sqrt(dx * dx + dy * dy + dz * dz);
+  };
+  const eu = new Float32Array(nv).fill(Infinity);
+  for (let v = 0; v < nv; v++) if (src[v] >= 0) eu[v] = e2(v, src[v]);
+  for (let sweep = 0; sweep < 3; sweep++) {
+    for (let v = 0; v < nv; v++) {
+      if (src[v] < 0 || boundary[v]) continue;
+      for (let i = start[v]; i < start[v + 1]; i++) {
+        const s2 = src[adj[i]];
+        if (s2 < 0 || s2 === src[v]) continue;
+        const d2 = e2(v, s2);
+        if (d2 < eu[v]) { eu[v] = d2; src[v] = s2; }
+      }
+    }
+  }
+  for (let v = 0; v < nv; v++) if (src[v] >= 0) dist[v] = Math.max(eu[v], dist[v] * 0.66);
+  return { inSel, boundary, normals, dist, rawDist: dist, src };
 }
 
 class MinHeap {

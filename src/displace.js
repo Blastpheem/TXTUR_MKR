@@ -142,10 +142,11 @@ export function displace(out, base, region, frame, map, p) {
     }
     // Edge falloff mask.
     let m = 1;
-    if (fall > 0) {
-      const d = region.dist[v];
-      if (d < fall) {
-        const t = d / fall;
+    const bd = region.dist[v];
+    if (bd <= 0) m = 0; // outside the smoothed selection border
+    else if (fall > 0) {
+      if (bd < fall) {
+        const t = bd / fall;
         m = p.falloffCurve === 'linear' ? t : p.falloffCurve === 'sharp' ? Math.sqrt(t) : t * t * (3 - 2 * t);
       }
     }

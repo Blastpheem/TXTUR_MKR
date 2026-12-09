@@ -4,7 +4,8 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { computeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import { weld, detectSurfaces, subdivide, regionInfo, faceNormals } from './mesh.js';
-import { triangleAdjacency, triangleCentroids, floodSelect, growShrink, dilateByDistance } from './select.js';
+import { smoothFalloffDistance, selectionSamples } from './edgesmooth.js';
+import { triangleAdjacency, triangleCentroids, floodSelect, growShrink, dilateByDistance, cleanSelectionEdge } from './select.js';
 import { editHeight, prepareTile, refinePeriod, analyze, preset, toRGBA, greyFromPixels, downsampleArea, buildPyramid } from './texture.js';
 import { decode as decodePng } from 'fast-png';
 import { displace, projectionFrame, resolveProjection } from './displace.js';
@@ -20,7 +21,7 @@ const $ = (id) => document.getElementById(id);
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
   stepLinear: 0.01, stepAngular: 5, useCadFaces: true,
-  marqueeShape: 'rect', marqueeThrough: false, falloffPos: 'inside', falloffStop: true,
+  marqueeShape: 'rect', marqueeThrough: false, falloffPos: 'inside', falloffStop: true, edgeSmooth: 1,
   seamless: false, seamBlend: 0.15, cropL: 0, cropR: 0, cropT: 0, cropB: 0, black: 0, white: 1, gamma: 1, blur: 0, invert: false, channel: 'luma',
   projection: 'auto', fitWrap: true, autoRes: true, imgMax: 4096, cubic: true, antiAlias: true, imgPpi: 300, ppiScale: false, tileOffset: 0, offsetDir: 'rows', overlap: 0, jitter: 0, mirror: false,
   selMode: 'surface', creaseAngle: 30, cutoffAngle: 25, brushRadius: 3, brushLimit: false, brushStopEdges: true, selDetail: 0, scale: 10, aspect: 1, rotation: 0, offsetU: 0, offsetV: 0, blendSharpness: 4,
@@ -211,6 +212,7 @@ function onParam(k) {
   if (LIGHT_KEYS.has(k)) { updateLight(); return; }
   if (k === 'useCadFaces') { redetect(); return; }
   if (k === 'falloffStop' || k === 'falloffPos') { scheduleRebuild(); return; }
+  if (k === 'edgeSmooth') { clearTimeout(smoothTimer); smoothTimer = setTimeout(displaceNow, 120); return; }
   if (k === 'marqueeThrough') return;
   if (k === 'stepLinear' || k === 'stepAngular') { $('btnRemesh').classList.add('attention'); return; }
   if (k === 'creaseAngle') { clearTimeout(detectTimer); detectTimer = setTimeout(redetect, 300); return; }
@@ -363,7 +365,7 @@ function buildBase(welded, name) {
   const faceIds = welded.cadFace || new Int32Array(nt0);
   const r = subdivide(welded.positions, welded.indices, all, faceIds, detail, Math.max(600_000, nt0));
   if (!(params.selDetail > 0)) ctlInputs.selDetail(+detail.toFixed(3), false);
-  base = { positions: r.positions, indices: r.indices, welded, name, radius: Math.max(1, diag / 2), cadFace: welded.cadFace ? r.triSurf : null };
+  base = { detail, positions: r.positions, indices: r.indices, welded, name, radius: Math.max(1, diag / 2), cadFace: welded.cadFace ? r.triSurf : null };
   base.inputCheck = checkMesh(welded.indices, Array.from({ length: nt0 }, (_, i) => i), welded.positions);
   const fn = faceNormals(base.positions, base.indices);
   base.normals = fn.normals;
@@ -429,6 +431,7 @@ function detect() {
 
 // ---------------------------------------------------------------- working mesh
 let rebuildTimer = 0;
+let smoothTimer = 0;
 function scheduleRebuild() {
   clearTimeout(rebuildTimer);
   rebuildTimer = setTimeout(rebuildNow, 220);
@@ -479,6 +482,8 @@ function rebuildNow() {
       }
     }
     work = { ...m, region, frame: frameP, toWork: Uint32Array.from(toWork), scratch: new Float32Array(nwv * 3) };
+    work.baseSel = triSel;
+    work.fallKey = null;
 
     const geo = new THREE.BufferGeometry();
     const pos = new THREE.BufferAttribute(new Float32Array(toWork.length * 3), 3);
@@ -566,6 +571,17 @@ function maybeAutoRebuild() {
 
 function displaceNow() {
   if (!work || !workMesh) return;
+  // Falloff distances to the smoothed border (cached per falloff width).
+  // The smoothing length follows the selection detail, since that sets the
+  // size of the steps in a selection border.
+  const sigma = 0.8 * (params.edgeSmooth || 0) * (base.detail || params.selDetail || 1);
+  const key = params.falloff + ':' + sigma + ':' + params.creaseAngle;
+  if (work.fallKey !== key) {
+    work.region.dist = sigma > 0 && selCount()
+      ? smoothFalloffDistance(work.positions, work.region, { samples: base.samples || (base.samples = selectionSamples(base.positions, base.indices, base.areas)), normals: base.normals, sel: work.baseSel }, sigma, params.falloff * 1.3 + 4 * sigma, params.creaseAngle)
+      : work.region.rawDist;
+    work.fallKey = key;
+  }
   const attr = workMesh.geometry.getAttribute('position');
   const src = work.scratch;
   displace(src, work.positions, work.region, work.frame, samplingMap(), params);
@@ -987,6 +1003,10 @@ renderer.domElement.addEventListener('pointerup', (ev) => {
   }
   const tris = marqueeTris(m);
   applyTris(tris, m.mode);
+  // Smooth the stepped / spiky border that thin CAD triangles leave.
+  const cand = new Set(tris);
+  for (const t of tris) for (let e = 0; e < 3; e++) { const o = base.adj[t * 3 + e]; if (o >= 0) cand.add(o); }
+  cleanSelectionEdge(sel, base.adj, base.normals, cand, params.creaseAngle);
   updateSelectionHighlight();
   requestRender();
   scheduleRebuild();
@@ -1052,27 +1072,51 @@ function marqueeTris(m) {
   renderer.setClearColor(0x000000, 0);
   renderer.clear();
   renderer.render(scene2, camera);
-  const minX = Math.max(0, Math.floor(Math.min(m.x0, m.x1) * pr)), maxX = Math.min(tw - 1, Math.ceil(Math.max(m.x0, m.x1) * pr));
-  const minY = Math.max(0, Math.floor(Math.min(m.y0, m.y1) * pr)), maxY = Math.min(th - 1, Math.ceil(Math.max(m.y0, m.y1) * pr));
-  const rw = maxX - minX + 1, rh = maxY - minY + 1;
-  const buf = new Uint8Array(rw * rh * 4);
-  renderer.readRenderTargetPixels(target, minX, th - 1 - maxY, rw, rh, buf);
+  // Read the whole frame so each triangle's coverage can be measured: a
+  // triangle is taken when at least half of its visible pixels are inside
+  // the marquee. Long thin triangles that only clip the border are left out,
+  // which keeps the border close to the drawn shape.
+  const buf = new Uint8Array(tw * th * 4);
+  renderer.readRenderTargetPixels(target, 0, 0, tw, th, buf);
   renderer.setRenderTarget(null);
   renderer.setClearColor(prevClear, prevAlpha);
   target.dispose();
   scene2.remove(idMesh);
-  const hit = new Set();
-  for (let j = 0; j < rh; j++) {
-    const py = maxY - j; // buffer rows run bottom-up
-    for (let i = 0; i < rw; i++) {
-      const o = (j * rw + i) * 4;
+  const inside = new Map(), total = new Map();
+  for (let py = 0; py < th; py++) {
+    const row = (th - 1 - py) * tw; // buffer rows run bottom-up
+    for (let px = 0; px < tw; px++) {
+      const o = (row + px) * 4;
       if (!buf[o + 3]) continue;
-      if (!inMarquee(m, (minX + i + 0.5) / pr, (py + 0.5) / pr)) continue;
       const id = buf[o] | (buf[o + 1] << 8) | (buf[o + 2] << 16);
-      if (id > 0) hit.add(id - 1);
+      if (!id) continue;
+      total.set(id, (total.get(id) || 0) + 1);
+      if (inMarquee(m, (px + 0.5) / pr, (py + 0.5) / pr)) inside.set(id, (inside.get(id) || 0) + 1);
     }
   }
-  return [...hit];
+  const hit = [];
+  for (const [id, n] of inside) if (n * 2 >= total.get(id)) hit.push(id - 1);
+  // Triangles thinner than a pixel (STEP slivers) never reach the id
+  // buffer. Take one when its centre is inside the marquee and the pixel
+  // there shows a triangle right next to it (so it is on the visible side).
+  const C = base.centroids, nt = C.length / 3, v = new THREE.Vector3();
+  const near2 = (3 * (base.detail || 1)) ** 2;
+  for (let t = 0; t < nt; t++) {
+    if (total.has(t + 1)) continue;
+    v.set(C[t * 3], C[t * 3 + 1], C[t * 3 + 2]).applyMatrix4(model.matrixWorld).project(camera);
+    if (v.z < -1 || v.z > 1) continue;
+    const sx = (v.x * 0.5 + 0.5) * W, sy = (-v.y * 0.5 + 0.5) * H;
+    if (!inMarquee(m, sx, sy)) continue;
+    const px = Math.floor(sx * pr), py = Math.floor(sy * pr);
+    if (px < 0 || py < 0 || px >= tw || py >= th) continue;
+    const o = ((th - 1 - py) * tw + px) * 4;
+    const id = buf[o] | (buf[o + 1] << 8) | (buf[o + 2] << 16);
+    if (!id || !buf[o + 3]) continue;
+    const u = id - 1;
+    const dx = C[u * 3] - C[t * 3], dy = C[u * 3 + 1] - C[t * 3 + 1], dz = C[u * 3 + 2] - C[t * 3 + 2];
+    if (dx * dx + dy * dy + dz * dz <= near2) hit.push(t);
+  }
+  return hit;
 }
 
 let idMeshCache = null;

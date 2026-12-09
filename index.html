@@ -90,6 +90,7 @@
         <label class="ctl"><span>Falloff curve</span>
           <select id="falloffCurve"><option value="smooth">Smooth</option><option value="linear">Linear</option><option value="sharp">Sharp</option></select>
         </label>
+        <div class="ctl" data-key="edgeSmooth" data-min="0" data-max="5" data-step="0.1" data-label="Edge smoothing" data-unit="× detail" title="Averages the stepped border of a marquee, brush or fill selection into the smooth shape you drew, so the fade has no jagged steps. Real part edges are kept sharp. 0 = off."></div>
         <label class="check" title="An outside/centred fade does not spill across edges sharper than the edge break angle"><input type="checkbox" id="falloffStop" /> Stop falloff at sharp edges</label>
         <div class="ctl" data-key="selDetail" data-min="0.1" data-max="20" data-step="0.01" data-label="Selection detail" data-unit="mm" data-log="1" data-for="fill brush marquee" title="Size of the triangles used for selecting areas. Smaller gives smoother area borders."></div>
       </section>

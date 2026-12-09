@@ -129,3 +129,41 @@ export function dilateByDistance(sel, adj, centroids, normals, dist, creaseDeg =
   }
   return out;
 }
+
+/**
+ * Clean the border of a selection made from thin triangles (STEP slivers):
+ * a triangle whose edge neighbours mostly disagree with it is flipped, so
+ * one-triangle spikes and notches disappear and the border follows the
+ * drawn shape. Only triangles in `cand` are considered. Neighbours across
+ * an edge sharper than creaseDeg (or open edges) do not vote.
+ */
+export function cleanSelectionEdge(sel, adj, normals, cand, creaseDeg = 30, passes = 3) {
+  const cosC = Math.cos((creaseDeg * Math.PI) / 180);
+  let list = [...new Set(cand)];
+  let flipped = 0;
+  for (let p = 0; p < passes; p++) {
+    const flips = [];
+    for (const t of list) {
+      let agree = 0, votes = 0;
+      for (let e = 0; e < 3; e++) {
+        const o = adj[t * 3 + e];
+        if (o < 0) continue;
+        const d = normals[t * 3] * normals[o * 3] + normals[t * 3 + 1] * normals[o * 3 + 1] + normals[t * 3 + 2] * normals[o * 3 + 2];
+        if (d < cosC) continue;
+        votes++;
+        if (!!sel[o] === !!sel[t]) agree++;
+      }
+      if (votes >= 2 && agree * 2 < votes) flips.push(t);
+    }
+    if (!flips.length) break;
+    const next = new Set();
+    for (const t of flips) {
+      sel[t] = sel[t] ? 0 : 1;
+      for (let e = 0; e < 3; e++) { const o = adj[t * 3 + e]; if (o >= 0) next.add(o); }
+      next.add(t);
+    }
+    flipped += flips.length;
+    list = [...next];
+  }
+  return flipped;
+}
