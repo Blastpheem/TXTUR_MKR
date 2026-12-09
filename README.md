@@ -14,6 +14,8 @@ texture is applied as real geometry (displacement) that you can export back to S
   - **Surface**: click a face; a surface ends where facets turn more than the *edge break angle*.
   - **Smart fill**: click a point; the area grows until the surface turns more than the *cutoff angle* from the clicked point, and never crosses an edge sharper than the edge break angle.
   - **Brush**: paint any area (radius in mm, `[` / `]` to resize, Alt+drag erases), optionally limited to the cutoff angle and stopped at sharp edges.
+  - **Marquee**: drag a rectangle or ellipse on screen (Ctrl = square/circle); selects visible faces only, or everything under it with *Select through*. Shift adds, Alt removes.
+  - **Selection falloff**: width (mm), position *Inside* / *Centered* / *Outside* the selection edge, curve, and *Stop falloff at sharp edges*. Applies to every selection type.
   - Shift+click adds, Alt+click removes, plus All / Invert / Clear / Grow / Shrink. *Selection detail* sets how finely the model is split for area selection.
 - **Texture panel**
   - Import any image (PNG/JPG/…), or use presets: knurl, hex, leather, noise, ribs, dots. Images are read at native resolution (sample size up to 8192 px), PNG height maps keep their full 16-bit precision, and no colour management or alpha premultiplication is applied.

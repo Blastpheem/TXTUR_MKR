@@ -4,7 +4,7 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { computeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import { weld, detectSurfaces, subdivide, regionInfo, faceNormals } from './mesh.js';
-import { triangleAdjacency, triangleCentroids, floodSelect, growShrink } from './select.js';
+import { triangleAdjacency, triangleCentroids, floodSelect, growShrink, dilateByDistance } from './select.js';
 import { editHeight, prepareTile, refinePeriod, analyze, preset, toRGBA, greyFromPixels, downsampleArea, buildPyramid } from './texture.js';
 import { decode as decodePng } from 'fast-png';
 import { displace, projectionFrame, resolveProjection } from './displace.js';
@@ -20,6 +20,7 @@ const $ = (id) => document.getElementById(id);
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
   stepLinear: 0.01, stepAngular: 5, useCadFaces: true,
+  marqueeShape: 'rect', marqueeThrough: false, falloffPos: 'inside', falloffStop: true,
   seamless: false, seamBlend: 0.15, cropL: 0, cropR: 0, cropT: 0, cropB: 0, black: 0, white: 1, gamma: 1, blur: 0, invert: false, channel: 'luma',
   projection: 'auto', fitWrap: true, autoRes: true, imgMax: 4096, cubic: true, antiAlias: true, imgPpi: 300, ppiScale: false, tileOffset: 0, offsetDir: 'rows', overlap: 0, jitter: 0, mirror: false,
   selMode: 'surface', creaseAngle: 30, cutoffAngle: 25, brushRadius: 3, brushLimit: false, brushStopEdges: true, selDetail: 0, scale: 10, aspect: 1, rotation: 0, offsetU: 0, offsetV: 0, blendSharpness: 4,
@@ -186,7 +187,7 @@ bindSelect('falloffCurve', 'falloffCurve');
 bindSelect('channel', 'channel');
 bindSelect('imgMax', 'imgMax');
 bindSelect('matColor', 'matColor');
-for (const id of ['useCadFaces', 'mirror', 'ppiScale', 'cubic', 'antiAlias', 'invert', 'lightFollow', 'shadows', 'seamless', 'fitWrap', 'autoRes', 'brushLimit', 'brushStopEdges']) {
+for (const id of ['marqueeThrough', 'falloffStop', 'useCadFaces', 'mirror', 'ppiScale', 'cubic', 'antiAlias', 'invert', 'lightFollow', 'shadows', 'seamless', 'fitWrap', 'autoRes', 'brushLimit', 'brushStopEdges']) {
   const el = $(id);
   el.checked = !!params[id];
   el.addEventListener('change', () => { params[id] = el.checked; onParam(id); });
@@ -200,6 +201,7 @@ function onParam(k) {
   if (HEIGHT_KEYS.has(k)) { if (k === 'seamless' || k === 'seamBlend' || k.startsWith('crop')) applyPpiScale(); scheduleHeight(); return; }
   if (DISP_KEYS.has(k)) {
     if (k === 'projection') updateBlendVisibility();
+    if (k === 'falloff' && params.falloffPos !== 'inside') scheduleRebuild();
     scheduleDisplace(); updateStats(); scheduleTilingPreview();
     if (k === 'scale') maybeAutoRebuild();
     return;
@@ -208,6 +210,8 @@ function onParam(k) {
   if (k === 'autoRes') { scheduleRebuild(); return; }
   if (LIGHT_KEYS.has(k)) { updateLight(); return; }
   if (k === 'useCadFaces') { redetect(); return; }
+  if (k === 'falloffStop' || k === 'falloffPos') { scheduleRebuild(); return; }
+  if (k === 'marqueeThrough') return;
   if (k === 'stepLinear' || k === 'stepAngular') { $('btnRemesh').classList.add('attention'); return; }
   if (k === 'creaseAngle') { clearTimeout(detectTimer); detectTimer = setTimeout(redetect, 300); return; }
   if (k === 'selDetail') { clearTimeout(detectTimer); detectTimer = setTimeout(() => base && prepareBase(base.welded, base.name), 400); return; }
@@ -435,8 +439,14 @@ function rebuildNow() {
   if (!base) return;
   return busy('Building surface mesh…', () => {
     const nt = base.indices.length / 3;
-    const triSel = new Uint8Array(nt);
+    let triSel = new Uint8Array(nt);
     triSel.set(sel);
+    // Centred / outside falloff: the textured area extends past the
+    // selection edge so the fade sits on (or beyond) the edge.
+    if (params.falloffPos !== 'inside' && params.falloff > 0 && selCount()) {
+      const grow = params.falloffPos === 'outside' ? params.falloff : params.falloff / 2;
+      triSel = dilateByDistance(sel, base.adj, base.centroids, base.normals, grow, params.falloffStop ? params.creaseAngle : null);
+    }
     let m = { positions: base.positions, indices: base.indices, triSel, triSurf: base.surfaceOf, limited: false };
     if (heightMap && selCount()) {
       if (params.autoRes) ctlInputs.resolution(autoResolution(triSel), false);
@@ -906,6 +916,7 @@ function updateBrushCursor(h) {
 }
 
 function hoverAt(ev) {
+  if (params.selMode === 'marquee') { brushCursor.visible = false; hoverMesh.visible = false; hovered = -1; requestRender(); return; }
   const h = gumball.axis ? null : pick(ev);
   if (params.selMode === 'brush') {
     brushCursor.visible = !!h && tool === 'select';
@@ -951,6 +962,160 @@ function paintAt(ev) {
   requestRender();
 }
 
+// ---------------------------------------------------------------- marquee selection
+let marquee = null;   // { x0, y0, x1, y1, mode }
+renderer.domElement.addEventListener('pointerdown', (ev) => {
+  if (tool !== 'select' || params.selMode !== 'marquee' || ev.button !== 0 || gumball.axis || !base) return;
+  orbit.enabled = false;
+  const r = renderer.domElement.getBoundingClientRect();
+  const x = ev.clientX - r.left, y = ev.clientY - r.top;
+  marquee = { x0: x, y0: y, x1: x, y1: y, mode: ev.altKey ? 'remove' : ev.shiftKey ? 'add' : 'replace' };
+  renderer.domElement.setPointerCapture(ev.pointerId);
+  drawMarquee(ev);
+}, { capture: true });
+renderer.domElement.addEventListener('pointermove', (ev) => { if (marquee) drawMarquee(ev); });
+renderer.domElement.addEventListener('pointerup', (ev) => {
+  if (!marquee) return;
+  ev.stopImmediatePropagation();
+  const m = marquee;
+  marquee = null;
+  orbit.enabled = true;
+  $('marquee').classList.add('hidden');
+  if (Math.abs(m.x1 - m.x0) < 3 && Math.abs(m.y1 - m.y0) < 3) {
+    if (m.mode === 'replace') { sel.fill(0); updateSelectionHighlight(); scheduleRebuild(); setStatus(); }
+    return;
+  }
+  const tris = marqueeTris(m);
+  applyTris(tris, m.mode);
+  updateSelectionHighlight();
+  requestRender();
+  scheduleRebuild();
+  setStatus(`${tris.length.toLocaleString()} triangles ${m.mode === 'remove' ? 'removed' : 'selected'} by marquee`);
+  setTimeout(() => setStatus(), 2500);
+}, { capture: true });
+
+function drawMarquee(ev) {
+  const r = renderer.domElement.getBoundingClientRect();
+  let x1 = ev.clientX - r.left, y1 = ev.clientY - r.top;
+  if (ev.ctrlKey || ev.metaKey) {
+    // Square / circle.
+    const s = Math.max(Math.abs(x1 - marquee.x0), Math.abs(y1 - marquee.y0));
+    x1 = marquee.x0 + Math.sign(x1 - marquee.x0 || 1) * s;
+    y1 = marquee.y0 + Math.sign(y1 - marquee.y0 || 1) * s;
+  }
+  marquee.x1 = x1; marquee.y1 = y1;
+  const el = $('marquee');
+  el.classList.remove('hidden');
+  el.classList.toggle('ellipse', params.marqueeShape === 'ellipse');
+  el.classList.toggle('remove', marquee.mode === 'remove');
+  Object.assign(el.style, {
+    left: Math.min(marquee.x0, x1) + 'px', top: Math.min(marquee.y0, y1) + 'px',
+    width: Math.abs(x1 - marquee.x0) + 'px', height: Math.abs(y1 - marquee.y0) + 'px',
+  });
+}
+
+/** Is the CSS-pixel point inside the marquee shape? */
+function inMarquee(m, x, y) {
+  const minX = Math.min(m.x0, m.x1), maxX = Math.max(m.x0, m.x1), minY = Math.min(m.y0, m.y1), maxY = Math.max(m.y0, m.y1);
+  if (x < minX || x > maxX || y < minY || y > maxY) return false;
+  if (params.marqueeShape !== 'ellipse') return true;
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, rx = (maxX - minX) / 2 || 1, ry = (maxY - minY) / 2 || 1;
+  return ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1;
+}
+
+/** Triangles inside the marquee: visible ones (GPU id pass) or all (through). */
+function marqueeTris(m) {
+  const W = renderer.domElement.clientWidth, H = renderer.domElement.clientHeight;
+  model.updateMatrixWorld(true);
+  if (params.marqueeThrough) {
+    const v = new THREE.Vector3(), out = [];
+    const C = base.centroids, nt = C.length / 3;
+    for (let t = 0; t < nt; t++) {
+      v.set(C[t * 3], C[t * 3 + 1], C[t * 3 + 2]).applyMatrix4(model.matrixWorld).project(camera);
+      if (v.z < -1 || v.z > 1) continue;
+      if (inMarquee(m, (v.x * 0.5 + 0.5) * W, (-v.y * 0.5 + 0.5) * H)) out.push(t);
+    }
+    return out;
+  }
+  // Visible faces: render triangle ids into an offscreen buffer and read
+  // back the pixels under the marquee.
+  const pr = renderer.getPixelRatio();
+  const tw = Math.floor(W * pr), th = Math.floor(H * pr);
+  const target = new THREE.WebGLRenderTarget(tw, th, { type: THREE.UnsignedByteType });
+  const idMesh = getIdMesh();
+  idMesh.matrix.copy(model.matrixWorld);
+  idMesh.matrixWorld.copy(model.matrixWorld);
+  const scene2 = new THREE.Scene();
+  scene2.add(idMesh);
+  const prevClear = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
+  renderer.setRenderTarget(target);
+  renderer.setClearColor(0x000000, 0);
+  renderer.clear();
+  renderer.render(scene2, camera);
+  const minX = Math.max(0, Math.floor(Math.min(m.x0, m.x1) * pr)), maxX = Math.min(tw - 1, Math.ceil(Math.max(m.x0, m.x1) * pr));
+  const minY = Math.max(0, Math.floor(Math.min(m.y0, m.y1) * pr)), maxY = Math.min(th - 1, Math.ceil(Math.max(m.y0, m.y1) * pr));
+  const rw = maxX - minX + 1, rh = maxY - minY + 1;
+  const buf = new Uint8Array(rw * rh * 4);
+  renderer.readRenderTargetPixels(target, minX, th - 1 - maxY, rw, rh, buf);
+  renderer.setRenderTarget(null);
+  renderer.setClearColor(prevClear, prevAlpha);
+  target.dispose();
+  scene2.remove(idMesh);
+  const hit = new Set();
+  for (let j = 0; j < rh; j++) {
+    const py = maxY - j; // buffer rows run bottom-up
+    for (let i = 0; i < rw; i++) {
+      const o = (j * rw + i) * 4;
+      if (!buf[o + 3]) continue;
+      if (!inMarquee(m, (minX + i + 0.5) / pr, (py + 0.5) / pr)) continue;
+      const id = buf[o] | (buf[o + 1] << 8) | (buf[o + 2] << 16);
+      if (id > 0) hit.add(id - 1);
+    }
+  }
+  return [...hit];
+}
+
+let idMeshCache = null;
+function getIdMesh() {
+  if (idMeshCache && idMeshCache.userData.base === base) return idMeshCache;
+  if (idMeshCache) idMeshCache.geometry.dispose();
+  const nt = base.indices.length / 3;
+  const pos = new Float32Array(nt * 9), col = new Uint8Array(nt * 9);
+  for (let t = 0; t < nt; t++) {
+    const id = t + 1;
+    for (let c = 0; c < 3; c++) {
+      const v = base.indices[t * 3 + c] * 3;
+      pos[t * 9 + c * 3] = base.positions[v]; pos[t * 9 + c * 3 + 1] = base.positions[v + 1]; pos[t * 9 + c * 3 + 2] = base.positions[v + 2];
+      col[t * 9 + c * 3] = id & 255; col[t * 9 + c * 3 + 1] = (id >> 8) & 255; col[t * 9 + c * 3 + 2] = (id >> 16) & 255;
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('idColor', new THREE.BufferAttribute(col, 3, true));
+  const mat = new THREE.ShaderMaterial({
+    vertexShader: 'attribute vec3 idColor; varying vec3 vId; void main(){ vId = idColor; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: 'varying vec3 vId; void main(){ gl_FragColor = vec4(vId, 1.0); }',
+    side: THREE.DoubleSide,
+  });
+  idMeshCache = new THREE.Mesh(g, mat);
+  idMeshCache.matrixAutoUpdate = false;
+  idMeshCache.userData.base = base;
+  return idMeshCache;
+}
+
+function setMarqueeShape(sh) {
+  params.marqueeShape = sh;
+  document.querySelectorAll('[data-mshape]').forEach((b) => b.classList.toggle('active', b.dataset.mshape === sh));
+}
+document.querySelectorAll('[data-mshape]').forEach((b) => b.addEventListener('click', () => { setMarqueeShape(b.dataset.mshape); saveParams(); }));
+setMarqueeShape(params.marqueeShape || 'rect');
+function setFalloffPos(fp) {
+  params.falloffPos = fp;
+  document.querySelectorAll('[data-fpos]').forEach((b) => b.classList.toggle('active', b.dataset.fpos === fp));
+}
+document.querySelectorAll('[data-fpos]').forEach((b) => b.addEventListener('click', () => { setFalloffPos(b.dataset.fpos); onParam('falloffPos'); }));
+setFalloffPos(params.falloffPos || 'inside');
+
 // Brush strokes: capture phase so orbiting is suppressed while painting.
 renderer.domElement.addEventListener('pointerdown', (ev) => {
   if (tool !== 'select' || params.selMode !== 'brush' || ev.button !== 0 || gumball.axis || !base) return;
@@ -976,7 +1141,7 @@ renderer.domElement.addEventListener('pointerup', (ev) => {
   if (!downAt || ev.button !== 0) return;
   const moved = Math.hypot(ev.clientX - downAt[0], ev.clientY - downAt[1]);
   downAt = null;
-  if (moved > 4 || !base || params.selMode === 'brush') return;
+  if (moved > 4 || !base || params.selMode === 'brush' || params.selMode === 'marquee') return;
   const h = pick(ev);
   const tris = h ? regionFromHit(h) : [];
   if (ev.altKey) applyTris(tris, 'remove');
@@ -1271,6 +1436,7 @@ window.addEventListener('keydown', (e) => {
   else if (k === '1') setSelMode('surface');
   else if (k === '2') setSelMode('fill');
   else if (k === '3') setSelMode('brush');
+  else if (k === '4') setSelMode('marquee');
   else if (k === '[' ) ctlInputs.brushRadius(params.brushRadius / 1.2, true);
   else if (k === ']') ctlInputs.brushRadius(params.brushRadius * 1.2, true);
 });

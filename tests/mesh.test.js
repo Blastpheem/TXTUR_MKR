@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { weld, detectSurfaces, subdivide, regionInfo } from '../src/mesh.js';
+import { weld, detectSurfaces, subdivide, regionInfo, faceNormals } from '../src/mesh.js';
 import { preset, processHeight, analyze, sample } from '../src/texture.js';
 import { displace, projectionFrame } from '../src/displace.js';
 
@@ -159,4 +159,22 @@ test('pipeline: height map edits come first, seam blend only in the tiling stage
   assert.ok(prepareTile(edited, { seamless: true, seamBlend: 0.1 }).w < 160);
   assert.equal(cropMap(raw).w, 200);
   assert.equal(refinePeriod(raw, 18, false), 20);
+});
+
+import { triangleAdjacency, triangleCentroids, dilateByDistance } from '../src/select.js';
+test('dilateByDistance grows a selection by surface distance and respects sharp edges', () => {
+  const { positions, indices } = weld(cubeSoup());
+  const { surfaceOf } = detectSurfaces(positions, indices, 30);
+  const all = new Uint8Array(indices.length / 3).fill(1);
+  const r = subdivide(positions, indices, all, surfaceOf, 1);
+  const top = r.triSurf[r.triSurf.length - 1];
+  const sel = Uint8Array.from(r.triSurf, (s) => (s === top ? 1 : 0));
+  const adj = triangleAdjacency(r.indices, r.positions.length / 3);
+  const C = triangleCentroids(r.positions, r.indices);
+  const N = faceNormals(r.positions, r.indices).normals;
+  const count = (a) => a.reduce((n, x) => n + x, 0);
+  assert.equal(count(dilateByDistance(sel, adj, C, N, 3, 30)), count(sel));
+  const grown = dilateByDistance(sel, adj, C, N, 3, null);
+  assert.ok(count(grown) > count(sel));
+  assert.ok(count(grown) < sel.length);
 });

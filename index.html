@@ -63,16 +63,35 @@
           <button data-selmode="surface" title="Pick whole surfaces bounded by edges sharper than the edge break angle (1)">Surface</button>
           <button data-selmode="fill" title="Grow from the clicked point until the cutoff angle or a sharp edge (2)">Smart fill</button>
           <button data-selmode="brush" title="Paint any area with a round brush (3). Alt+drag erases. [ and ] change the size">Brush</button>
+          <button data-selmode="marquee" title="Drag a rectangle or ellipse on screen (4). Shift adds, Alt removes">Marquee</button>
         </div>
         <p class="muted" data-for="surface">Click a face. A surface ends where neighbouring facets turn more than the edge break angle.</p>
         <p class="muted" data-for="fill">Click a point. The fill spreads until the surface turns more than the cutoff angle from where you clicked, and never crosses an edge sharper than the edge break angle.</p>
         <p class="muted" data-for="brush">Drag on the model to paint an area. Alt+drag erases. Orbit with right-drag.</p>
-        <div class="ctl" data-key="creaseAngle" data-min="1" data-max="90" data-step="1" data-label="Edge break angle" data-unit="°" data-for="surface fill brush"></div>
+        <p class="muted" data-for="marquee">Drag a box or ellipse over the model. Shift+drag adds, Alt+drag removes, Ctrl keeps it square/round. Orbit with right-drag.</p>
+        <div class="seg small" data-for="marquee">
+          <button data-mshape="rect" title="Rectangular marquee">▭ Rectangle</button>
+          <button data-mshape="ellipse" title="Elliptical / circular marquee">◯ Ellipse</button>
+        </div>
+        <label class="check" data-for="marquee" title="Also select faces hidden behind others or facing away"><input type="checkbox" id="marqueeThrough" /> Select through (include hidden faces)</label>
+        <div class="ctl" data-key="creaseAngle" data-min="1" data-max="90" data-step="1" data-label="Edge break angle" data-unit="°"></div>
         <div class="ctl" data-key="cutoffAngle" data-min="1" data-max="90" data-step="1" data-label="Cutoff angle" data-unit="°" data-for="fill brush"></div>
         <div class="ctl" data-key="brushRadius" data-min="0.2" data-max="100" data-step="0.1" data-label="Brush radius" data-unit="mm" data-log="1" data-for="brush"></div>
         <label class="check" data-for="brush" title="Brush only paints faces within the cutoff angle of where the stroke started"><input type="checkbox" id="brushLimit" /> Limit brush to cutoff angle</label>
         <label class="check" data-for="brush" title="Brush does not spread across edges sharper than the edge break angle"><input type="checkbox" id="brushStopEdges" /> Stop brush at sharp edges</label>
-        <div class="ctl" data-key="selDetail" data-min="0.1" data-max="20" data-step="0.01" data-label="Selection detail" data-unit="mm" data-log="1" data-for="fill brush" title="Size of the triangles used for selecting areas. Smaller gives smoother area borders."></div>
+        <h3 class="sub">Selection falloff</h3>
+        <p class="muted">How the texture fades out at the edge of any selection (surface, fill, brush or marquee).</p>
+        <div class="ctl" data-key="falloff" data-min="0" data-max="30" data-step="0.1" data-label="Falloff width" data-unit="mm"></div>
+        <div class="seg small" title="Where the fade sits relative to the selection edge">
+          <button data-fpos="inside" title="Fade happens inside the selection; nothing outside is touched">Inside</button>
+          <button data-fpos="center" title="Fade is centred on the selection edge">Centered</button>
+          <button data-fpos="outside" title="Full texture up to the edge, then fades out beyond it">Outside</button>
+        </div>
+        <label class="ctl"><span>Falloff curve</span>
+          <select id="falloffCurve"><option value="smooth">Smooth</option><option value="linear">Linear</option><option value="sharp">Sharp</option></select>
+        </label>
+        <label class="check" title="An outside/centred fade does not spill across edges sharper than the edge break angle"><input type="checkbox" id="falloffStop" /> Stop falloff at sharp edges</label>
+        <div class="ctl" data-key="selDetail" data-min="0.1" data-max="20" data-step="0.01" data-label="Selection detail" data-unit="mm" data-log="1" data-for="fill brush marquee" title="Size of the triangles used for selecting areas. Smaller gives smoother area borders."></div>
       </section>
       <section>
         <h2>Texture</h2>
@@ -177,10 +196,6 @@
         <h2>Displacement</h2>
         <div class="ctl" data-key="height" data-min="-2" data-max="2" data-step="0.01" data-label="Bump height" data-unit="mm"></div>
         <div class="ctl" data-key="midlevel" data-min="0" data-max="1" data-step="0.01" data-label="Mid level"></div>
-        <div class="ctl" data-key="falloff" data-min="0" data-max="30" data-step="0.1" data-label="Edge falloff" data-unit="mm"></div>
-        <label class="ctl"><span>Falloff curve</span>
-          <select id="falloffCurve"><option value="smooth">Smooth</option><option value="linear">Linear</option><option value="sharp">Sharp</option></select>
-        </label>
         <label class="check" title="Picks the mesh resolution from the texture detail and tile size"><input type="checkbox" id="autoRes" /> Auto resolution</label>
         <div class="ctl" data-key="resolution" data-min="0.05" data-max="5" data-step="0.01" data-label="Mesh resolution" data-unit="mm" data-log="1"></div>
         <div id="meshInfo" class="muted"></div>
@@ -206,6 +221,7 @@
         <p>Import an STL to begin</p>
         <p class="muted">or drag &amp; drop an STL / image anywhere</p>
       </div>
+      <div id="marquee" class="hidden"></div>
       <div id="busy" class="hidden"><div class="spinner"></div><span id="busyText">Processing…</span></div>
       <div id="status"></div>
     </div>

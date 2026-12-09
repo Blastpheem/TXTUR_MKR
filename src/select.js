@@ -86,3 +86,46 @@ export function growShrink(sel, adj, dir) {
   }
   return out;
 }
+
+/**
+ * Grow a per-triangle selection outward by a surface distance (mm),
+ * measured centroid-to-centroid across neighbouring triangles. With
+ * creaseDeg set, growth never crosses an edge sharper than that angle.
+ */
+export function dilateByDistance(sel, adj, centroids, normals, dist, creaseDeg = null) {
+  const nt = sel.length;
+  const out = sel.slice();
+  if (!(dist > 0)) return out;
+  const crease = creaseDeg != null ? Math.cos((creaseDeg * Math.PI) / 180) : -2;
+  const d = new Float32Array(nt).fill(Infinity);
+  // Binary heap of (tri, dist).
+  let hi = new Int32Array(1024), hk = new Float32Array(1024), n = 0;
+  const push = (t, k) => {
+    if (n === hi.length) { const a = new Int32Array(n * 2); a.set(hi); hi = a; const b = new Float32Array(n * 2); b.set(hk); hk = b; }
+    let i = n++;
+    while (i > 0) { const p = (i - 1) >> 1; if (hk[p] <= k) break; hi[i] = hi[p]; hk[i] = hk[p]; i = p; }
+    hi[i] = t; hk[i] = k;
+  };
+  const pop = () => {
+    const t = hi[0], k = hk[0], lt = hi[--n], lk = hk[n];
+    let i = 0;
+    for (;;) { let c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && hk[c + 1] < hk[c]) c++; if (hk[c] >= lk) break; hi[i] = hi[c]; hk[i] = hk[c]; i = c; }
+    hi[i] = lt; hk[i] = lk;
+    return [t, k];
+  };
+  for (let t = 0; t < nt; t++) if (sel[t]) { d[t] = 0; push(t, 0); }
+  while (n) {
+    const [t, k] = pop();
+    if (k > d[t] || k > dist) continue;
+    out[t] = 1;
+    for (let e = 0; e < 3; e++) {
+      const o = adj[t * 3 + e];
+      if (o < 0) continue;
+      if (normals[t * 3] * normals[o * 3] + normals[t * 3 + 1] * normals[o * 3 + 1] + normals[t * 3 + 2] * normals[o * 3 + 2] < crease) continue;
+      const dx = centroids[o * 3] - centroids[t * 3], dy = centroids[o * 3 + 1] - centroids[t * 3 + 1], dz = centroids[o * 3 + 2] - centroids[t * 3 + 2];
+      const nk = k + Math.hypot(dx, dy, dz);
+      if (nk < d[o] && nk <= dist) { d[o] = nk; push(o, nk); }
+    }
+  }
+  return out;
+}
