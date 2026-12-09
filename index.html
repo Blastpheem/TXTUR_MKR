@@ -68,11 +68,18 @@
         <p class="muted" data-for="surface">Click a face. A surface ends where neighbouring facets turn more than the edge break angle.</p>
         <p class="muted" data-for="fill">Click a point. The fill spreads until the surface turns more than the cutoff angle from where you clicked, and never crosses an edge sharper than the edge break angle.</p>
         <p class="muted" data-for="brush">Drag on the model to paint an area. Alt+drag erases. Orbit with right-drag.</p>
-        <p class="muted" data-for="marquee">Drag a box or ellipse over the model. Shift+drag adds, Alt+drag removes, Ctrl keeps it square/round. Orbit with right-drag.</p>
+        <p class="muted" data-for="marquee">Drag a box or ellipse over the model, or use Line for a custom shape. Shift+drag adds, Alt+drag removes, Ctrl keeps it square/round. Orbit with right-drag.</p>
         <div class="seg small" data-for="marquee">
           <button data-mshape="rect" title="Rectangular marquee">▭ Rectangle</button>
           <button data-mshape="ellipse" title="Elliptical / circular marquee">◯ Ellipse</button>
+          <button data-mshape="poly" title="Custom shape: click control points on the model, drag them to adjust">✎ Line</button>
         </div>
+        <div data-for="marquee"><div data-polyonly class="hidden polybox">
+          <p class="muted">Click on the model to place control points. Drag a point to move it, Alt+click to delete it, Backspace removes the last. Click the first point, double-click or press Enter to select (Shift adds, Alt removes). You can orbit while placing points.</p>
+          <label class="check" title="Run a smooth closed curve through the points instead of straight lines"><input type="checkbox" id="marqueeCurve" /> Smooth curve through points</label>
+          <div class="row"><button id="btnPolySel" title="Replace the selection with the shape (Enter)">Select</button><button id="btnPolyAdd" title="Add the shape to the selection (Shift+Enter)">Add</button><button id="btnPolyRemove" title="Remove the shape from the selection (Alt+Enter)">Remove</button><button id="btnPolyClear" title="Clear the control points (Esc)">Clear</button></div>
+          <p class="muted" id="polyCount"></p>
+        </div></div>
         <label class="check" data-for="marquee" title="Also select faces hidden behind others or facing away"><input type="checkbox" id="marqueeThrough" /> Select through (include hidden faces)</label>
         <div class="ctl" data-key="creaseAngle" data-min="1" data-max="90" data-step="1" data-label="Edge break angle" data-unit="°"></div>
         <div class="ctl" data-key="cutoffAngle" data-min="1" data-max="90" data-step="1" data-label="Cutoff angle" data-unit="°" data-for="fill brush"></div>
@@ -223,6 +230,7 @@
         <p class="muted">or drag &amp; drop an STL / image anywhere</p>
       </div>
       <div id="marquee" class="hidden"></div>
+      <svg id="polyOverlay" class="hidden"></svg>
       <div id="busy" class="hidden"><div class="spinner"></div><span id="busyText">Processing…</span></div>
       <div id="status"></div>
     </div>

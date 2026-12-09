@@ -21,7 +21,7 @@ const $ = (id) => document.getElementById(id);
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
   stepLinear: 0.01, stepAngular: 5, useCadFaces: true,
-  marqueeShape: 'rect', marqueeThrough: false, falloffPos: 'inside', falloffStop: true, edgeSmooth: 1,
+  marqueeShape: 'rect', marqueeThrough: false, marqueeCurve: true, falloffPos: 'inside', falloffStop: true, edgeSmooth: 1,
   seamless: false, seamBlend: 0.15, cropL: 0, cropR: 0, cropT: 0, cropB: 0, black: 0, white: 1, gamma: 1, blur: 0, invert: false, channel: 'luma',
   projection: 'auto', fitWrap: true, autoRes: true, imgMax: 4096, cubic: true, antiAlias: true, imgPpi: 300, ppiScale: false, tileOffset: 0, offsetDir: 'rows', overlap: 0, jitter: 0, mirror: false,
   selMode: 'surface', creaseAngle: 30, cutoffAngle: 25, brushRadius: 3, brushLimit: false, brushStopEdges: true, selDetail: 0, scale: 10, aspect: 1, rotation: 0, offsetU: 0, offsetV: 0, blendSharpness: 4,
@@ -132,6 +132,7 @@ renderer.setAnimationLoop(() => {
   if (!renderQueued) return;
   renderQueued = false;
   renderer.render(scene, camera);
+  drawPoly();
 });
 
 // ---------------------------------------------------------------- state
@@ -188,7 +189,7 @@ bindSelect('falloffCurve', 'falloffCurve');
 bindSelect('channel', 'channel');
 bindSelect('imgMax', 'imgMax');
 bindSelect('matColor', 'matColor');
-for (const id of ['marqueeThrough', 'falloffStop', 'useCadFaces', 'mirror', 'ppiScale', 'cubic', 'antiAlias', 'invert', 'lightFollow', 'shadows', 'seamless', 'fitWrap', 'autoRes', 'brushLimit', 'brushStopEdges']) {
+for (const id of ['marqueeCurve', 'marqueeThrough', 'falloffStop', 'useCadFaces', 'mirror', 'ppiScale', 'cubic', 'antiAlias', 'invert', 'lightFollow', 'shadows', 'seamless', 'fitWrap', 'autoRes', 'brushLimit', 'brushStopEdges']) {
   const el = $(id);
   el.checked = !!params[id];
   el.addEventListener('change', () => { params[id] = el.checked; onParam(id); });
@@ -214,6 +215,7 @@ function onParam(k) {
   if (k === 'falloffStop' || k === 'falloffPos') { scheduleRebuild(); return; }
   if (k === 'edgeSmooth') { clearTimeout(smoothTimer); smoothTimer = setTimeout(displaceNow, 120); return; }
   if (k === 'marqueeThrough') return;
+  if (k === 'marqueeCurve') { drawPoly(); return; }
   if (k === 'stepLinear' || k === 'stepAngular') { $('btnRemesh').classList.add('attention'); return; }
   if (k === 'creaseAngle') { clearTimeout(detectTimer); detectTimer = setTimeout(redetect, 300); return; }
   if (k === 'selDetail') { clearTimeout(detectTimer); detectTimer = setTimeout(() => base && prepareBase(base.welded, base.name), 400); return; }
@@ -363,7 +365,7 @@ function buildBase(welded, name) {
   const all = new Uint8Array(nt0).fill(1);
   // CAD face ids (STEP) ride along through the refinement.
   const faceIds = welded.cadFace || new Int32Array(nt0);
-  const r = subdivide(welded.positions, welded.indices, all, faceIds, detail, Math.max(600_000, nt0));
+  const r = subdivide(welded.positions, welded.indices, all, faceIds, detail, Math.max(1_000_000, nt0 * 2));
   if (!(params.selDetail > 0)) ctlInputs.selDetail(+detail.toFixed(3), false);
   base = { detail, positions: r.positions, indices: r.indices, welded, name, radius: Math.max(1, diag / 2), cadFace: welded.cadFace ? r.triSurf : null };
   base.inputCheck = checkMesh(welded.indices, Array.from({ length: nt0 }, (_, i) => i), welded.positions);
@@ -985,12 +987,21 @@ renderer.domElement.addEventListener('pointerdown', (ev) => {
   orbit.enabled = false;
   const r = renderer.domElement.getBoundingClientRect();
   const x = ev.clientX - r.left, y = ev.clientY - r.top;
+  if (params.marqueeShape === 'poly') { polyDown = { x, y, ev }; return; }
   marquee = { x0: x, y0: y, x1: x, y1: y, mode: ev.altKey ? 'remove' : ev.shiftKey ? 'add' : 'replace' };
   renderer.domElement.setPointerCapture(ev.pointerId);
   drawMarquee(ev);
 }, { capture: true });
 renderer.domElement.addEventListener('pointermove', (ev) => { if (marquee) drawMarquee(ev); });
 renderer.domElement.addEventListener('pointerup', (ev) => {
+  if (polyDown) {
+    const d = polyDown;
+    polyDown = null;
+    orbit.enabled = true;
+    const r = renderer.domElement.getBoundingClientRect();
+    if (Math.hypot(ev.clientX - r.left - d.x, ev.clientY - r.top - d.y) < 5) { ev.stopImmediatePropagation(); polyAdd(ev); }
+    return;
+  }
   if (!marquee) return;
   ev.stopImmediatePropagation();
   const m = marquee;
@@ -1001,6 +1012,10 @@ renderer.domElement.addEventListener('pointerup', (ev) => {
     if (m.mode === 'replace') { sel.fill(0); updateSelectionHighlight(); scheduleRebuild(); setStatus(); }
     return;
   }
+  applyMarquee(m);
+}, { capture: true });
+
+function applyMarquee(m) {
   const tris = marqueeTris(m);
   applyTris(tris, m.mode);
   // Smooth the stepped / spiky border that thin CAD triangles leave.
@@ -1012,7 +1027,7 @@ renderer.domElement.addEventListener('pointerup', (ev) => {
   scheduleRebuild();
   setStatus(`${tris.length.toLocaleString()} triangles ${m.mode === 'remove' ? 'removed' : 'selected'} by marquee`);
   setTimeout(() => setStatus(), 2500);
-}, { capture: true });
+}
 
 function drawMarquee(ev) {
   const r = renderer.domElement.getBoundingClientRect();
@@ -1038,6 +1053,7 @@ function drawMarquee(ev) {
 function inMarquee(m, x, y) {
   const minX = Math.min(m.x0, m.x1), maxX = Math.max(m.x0, m.x1), minY = Math.min(m.y0, m.y1), maxY = Math.max(m.y0, m.y1);
   if (x < minX || x > maxX || y < minY || y > maxY) return false;
+  if (m.poly) return inPolygon(m.poly, x, y);
   if (params.marqueeShape !== 'ellipse') return true;
   const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, rx = (maxX - minX) / 2 || 1, ry = (maxY - minY) / 2 || 1;
   return ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1;
@@ -1150,7 +1166,135 @@ function getIdMesh() {
 function setMarqueeShape(sh) {
   params.marqueeShape = sh;
   document.querySelectorAll('[data-mshape]').forEach((b) => b.classList.toggle('active', b.dataset.mshape === sh));
+  document.querySelectorAll('[data-polyonly]').forEach((el) => el.classList.toggle('hidden', sh !== 'poly'));
+  drawPoly();
 }
+
+// ---------------------------------------------------------------- line marquee
+// Click to place control points on the model, drag them to adjust, then
+// close the shape (click the first point, double-click, or Enter). Points
+// sit on the surface, so you can orbit while placing them. With "Smooth
+// curve" on, a closed spline runs through the points.
+const polyPts = [];     // model-local THREE.Vector3
+let polyDown = null;    // pending click on the canvas
+let polyDrag = -1;      // index of the point being dragged
+const polySvg = $('polyOverlay');
+
+/** Model-local point under the pointer: on the surface, or on a plane through the orbit target. */
+function polyPoint(ev) {
+  const h = pick(ev);
+  if (h) return h.point;
+  const r = renderer.domElement.getBoundingClientRect();
+  ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const n = camera.getWorldDirection(new THREE.Vector3());
+  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n, orbit.target);
+  const p = raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+  return p ? model.worldToLocal(p) : null;
+}
+function polyAdd(ev) {
+  const p = polyPoint(ev);
+  if (!p) return;
+  polyPts.push(p);
+  drawPoly();
+  updatePolyButtons();
+}
+function polyToScreen() {
+  const W = renderer.domElement.clientWidth, H = renderer.domElement.clientHeight;
+  model.updateMatrixWorld(true);
+  return polyPts.map((p) => {
+    const v = p.clone().applyMatrix4(model.matrixWorld).project(camera);
+    return [(v.x * 0.5 + 0.5) * W, (-v.y * 0.5 + 0.5) * H];
+  });
+}
+/** Closed outline through the screen points (centripetal Catmull-Rom when curved). */
+function polyOutline(pts) {
+  const n = pts.length;
+  if (!params.marqueeCurve || n < 3) return pts;
+  const out = [];
+  const P = (i) => pts[(i + n) % n];
+  for (let i = 0; i < n; i++) {
+    const p0 = P(i - 1), p1 = P(i), p2 = P(i + 1), p3 = P(i + 2);
+    const tj = (a, b) => Math.max(1e-4, Math.sqrt(Math.hypot(b[0] - a[0], b[1] - a[1])));
+    const t1 = tj(p0, p1), t2 = t1 + tj(p1, p2), t3 = t2 + tj(p2, p3);
+    const steps = Math.max(4, Math.min(40, Math.round(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / 6)));
+    for (let k = 0; k < steps; k++) {
+      const t = t1 + ((t2 - t1) * k) / steps;
+      const L = (a, b, ta, tb) => [((tb - t) * a[0] + (t - ta) * b[0]) / (tb - ta), ((tb - t) * a[1] + (t - ta) * b[1]) / (tb - ta)];
+      const A1 = L(p0, p1, 0, t1), A2 = L(p1, p2, t1, t2), A3 = L(p2, p3, t2, t3);
+      const B1 = L(A1, A2, 0, t2), B2 = L(A2, A3, t1, t3);
+      out.push(L(B1, B2, t1, t2));
+    }
+  }
+  return out;
+}
+function inPolygon(poly, x, y) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function polyActive() { return params.selMode === 'marquee' && params.marqueeShape === 'poly' && tool === 'select'; }
+function drawPoly() {
+  if (!polySvg) return;
+  if (!polyActive() || !polyPts.length) { polySvg.innerHTML = ''; polySvg.classList.add('hidden'); return; }
+  polySvg.classList.remove('hidden');
+  const pts = polyToScreen();
+  const line = polyOutline(pts);
+  const d = line.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
+  let html = '';
+  if (line.length >= 3) html += `<path class="fill" d="${d} Z"/>`;
+  html += `<path class="line" d="${d}${line.length >= 3 ? ' Z' : ''}"/>`;
+  pts.forEach((p, i) => { html += `<circle class="pt${i === 0 ? ' first' : ''}" data-i="${i}" cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${i === 0 ? 7 : 5.5}"/>`; });
+  polySvg.innerHTML = html;
+}
+function updatePolyButtons() {
+  const ok = polyPts.length >= 3;
+  for (const id of ['btnPolySel', 'btnPolyAdd', 'btnPolyRemove']) $(id).disabled = !ok;
+  $('btnPolyClear').disabled = !polyPts.length;
+  $('polyCount').textContent = polyPts.length ? `${polyPts.length} point${polyPts.length > 1 ? 's' : ''}` : '';
+}
+function polyClear() { polyPts.length = 0; drawPoly(); updatePolyButtons(); }
+function polyApply(mode = 'replace') {
+  if (polyPts.length < 3 || !base) return;
+  const poly = polyOutline(polyToScreen());
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [x, y] of poly) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  applyMarquee({ x0, y0, x1, y1, poly, mode });
+  polyClear();
+}
+polySvg.addEventListener('pointerdown', (ev) => {
+  const c = ev.target.closest('circle.pt');
+  if (!c || ev.button !== 0) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  const i = +c.dataset.i;
+  if (ev.altKey) { polyPts.splice(i, 1); drawPoly(); updatePolyButtons(); return; }
+  if (i === 0 && polyPts.length >= 3) { polyApply(ev.shiftKey ? 'add' : 'replace'); return; }
+  polyDrag = i;
+  polySvg.setPointerCapture(ev.pointerId);
+});
+polySvg.addEventListener('pointermove', (ev) => {
+  if (polyDrag < 0) return;
+  const p = polyPoint(ev);
+  if (p) { polyPts[polyDrag] = p; drawPoly(); }
+});
+polySvg.addEventListener('pointerup', () => { polyDrag = -1; });
+renderer.domElement.addEventListener('dblclick', (ev) => {
+  if (!polyActive() || polyPts.length < 3) return;
+  // The double-click's second click added a point on top of the last one.
+  const s = polyToScreen();
+  const a = s[s.length - 1], b = s[s.length - 2];
+  if (b && Math.hypot(a[0] - b[0], a[1] - b[1]) < 6) polyPts.pop();
+  polyApply(ev.altKey ? 'remove' : ev.shiftKey ? 'add' : 'replace');
+});
+$('btnPolySel').addEventListener('click', () => polyApply('replace'));
+$('btnPolyAdd').addEventListener('click', () => polyApply('add'));
+$('btnPolyRemove').addEventListener('click', () => polyApply('remove'));
+$('btnPolyClear').addEventListener('click', polyClear);
+updatePolyButtons();
 document.querySelectorAll('[data-mshape]').forEach((b) => b.addEventListener('click', () => { setMarqueeShape(b.dataset.mshape); saveParams(); }));
 setMarqueeShape(params.marqueeShape || 'rect');
 function setFalloffPos(fp) {
@@ -1214,6 +1358,7 @@ function setSelMode(m) {
   showHover(null);
   brushCursor.visible = false;
   if (tool !== 'select') setTool('select');
+  drawPoly();
 }
 document.querySelectorAll('[data-selmode]').forEach((b) => b.addEventListener('click', () => setSelMode(b.dataset.selmode)));
 $('btnGrow').addEventListener('click', () => selectGrow(1));
@@ -1470,6 +1615,11 @@ window.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && k === 's') { e.preventDefault(); openExport(); return; }
   if ((e.ctrlKey || e.metaKey) && k === 'a') { e.preventDefault(); selectAll(); return; }
   if (e.ctrlKey || e.metaKey) return;
+  if (polyActive() && polyPts.length) {
+    if (k === 'enter') { e.preventDefault(); polyApply(e.altKey ? 'remove' : e.shiftKey ? 'add' : 'replace'); return; }
+    if (k === 'backspace' || k === 'delete') { e.preventDefault(); polyPts.pop(); drawPoly(); updatePolyButtons(); return; }
+    if (k === 'escape') { polyClear(); return; }
+  }
   if (k === 's') setTool('select');
   else if (k === 'w') setTool('translate');
   else if (k === 'e') setTool('rotate');

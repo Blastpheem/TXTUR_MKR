@@ -14,8 +14,10 @@ texture is applied as real geometry (displacement) that you can export back to S
   - **Surface**: click a face; a surface ends where facets turn more than the *edge break angle*.
   - **Smart fill**: click a point; the area grows until the surface turns more than the *cutoff angle* from the clicked point, and never crosses an edge sharper than the edge break angle.
   - **Brush**: paint any area (radius in mm, `[` / `]` to resize, Alt+drag erases), optionally limited to the cutoff angle and stopped at sharp edges.
-  - **Marquee**: drag a rectangle or ellipse on screen (Ctrl = square/circle); selects visible faces only, or everything under it with *Select through*. Shift adds, Alt removes.
+  - **Marquee**: drag a rectangle or ellipse on screen (Ctrl = square/circle); selects visible faces only, or everything under it with *Select through*. Shift adds, Alt removes. A triangle is taken when at least half of it is inside the shape (slivers thinner than a pixel are judged by their centre), and one-triangle spikes are cleaned off the border.
+  - **Line marquee**: click control points on the model (they stay on the surface while you orbit), drag them to adjust, Alt+click to delete, Backspace removes the last. Close with a click on the first point, a double-click or Enter (Shift adds, Alt removes). *Smooth curve through points* runs a closed spline through them.
   - **Selection falloff**: width (mm), position *Inside* / *Centered* / *Outside* the selection edge, curve, and *Stop falloff at sharp edges*. Applies to every selection type.
+  - **Edge smoothing**: the falloff is measured from an averaged version of the selection border (a Gaussian area average of the selection, sized in multiples of the selection detail), so stepped or spiky borders from faceted STEP/STL triangles fade smoothly. Real part edges keep their exact distance. 0 turns it off.
   - Shift+click adds, Alt+click removes, plus All / Invert / Clear / Grow / Shrink. *Selection detail* sets how finely the model is split for area selection.
 - **Texture panel**
   - Import any image (PNG/JPG/…), or use presets: knurl, hex, leather, noise, ribs, dots. Images are read at native resolution (sample size up to 8192 px), PNG height maps keep their full 16-bit precision, and no colour management or alpha premultiplication is applied.

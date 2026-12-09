@@ -130,6 +130,7 @@ export function subdivide(positions, indices, triSel, triSurf, targetLen, maxTri
     // Use a key space large enough for vertices created this pass.
     const NV = nVerts * 2 + 16;
     const mids = new Map();
+    const lens = new Map();
     let nSelTris = 0;
     let marked = 0;
     for (let t = 0; t < nt; t++) {
@@ -147,11 +148,21 @@ export function subdivide(positions, indices, triSel, triSurf, targetLen, maxTri
       }
       if (best >= 0) {
         const k = ekey(idx[t * 3 + best], idx[t * 3 + ((best + 1) % 3)], NV);
-        if (!mids.has(k)) { mids.set(k, -1); marked++; }
+        if (!mids.has(k)) { mids.set(k, -1); lens.set(k, bestL); marked++; }
       }
     }
     if (marked === 0) break;
-    if (nt + marked * 2 > maxTris) { limited = true; break; }
+    if (nt + marked * 2 > maxTris) {
+      // Over budget: split only the longest edges that still fit, so the
+      // worst (longest, thinnest) triangles are refined first and the
+      // budget is spent evenly instead of stopping a whole level short.
+      limited = true;
+      const allowed = Math.floor((maxTris - nt) / 2);
+      if (allowed < Math.max(16, marked * 0.01)) break;
+      const keys = [...lens.keys()].sort((a, b) => lens.get(b) - lens.get(a));
+      for (let i = allowed; i < keys.length; i++) mids.delete(keys[i]);
+      marked = mids.size;
+    }
 
     grow(nVerts + marked);
     for (const k of mids.keys()) {
