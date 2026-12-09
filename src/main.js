@@ -1154,6 +1154,36 @@ window.addEventListener('keydown', (e) => {
   else if (k === ']') ctlInputs.brushRadius(params.brushRadius * 1.2, true);
 });
 
+// ---------------------------------------------------------------- collapsible panel sections
+// Click a section header to collapse/expand it; Alt+click shows only that
+// section. The open/closed state is remembered between visits.
+{
+  const KEY = 'txtur-collapsed';
+  let closed = [];
+  try { closed = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch { /* ignore */ }
+  const sections = [...document.querySelectorAll('#panel section')];
+  const save = () => {
+    const names = sections.filter((x) => x.classList.contains('collapsed')).map((x) => x.querySelector('h2').textContent);
+    try { localStorage.setItem(KEY, JSON.stringify(names)); } catch { /* ignore */ }
+  };
+  for (const sec of sections) {
+    const h = sec.querySelector('h2');
+    h.tabIndex = 0;
+    h.setAttribute('role', 'button');
+    const sync = () => h.setAttribute('aria-expanded', String(!sec.classList.contains('collapsed')));
+    if (closed.includes(h.textContent)) sec.classList.add('collapsed');
+    sync();
+    const toggle = (only) => {
+      if (only) for (const o of sections) { o.classList.toggle('collapsed', o !== sec); o.querySelector('h2').setAttribute('aria-expanded', String(o === sec)); }
+      else { sec.classList.toggle('collapsed'); sync(); }
+      save();
+      if (!sec.classList.contains('collapsed') && sec.querySelector('#cvTiling')) scheduleTilingPreview();
+    };
+    h.addEventListener('click', (e) => toggle(e.altKey));
+    h.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(e.altKey); } });
+  }
+}
+
 // Exposed for automated testing.
 window.__txtur = { mesh: { subdivide }, get base() { return base; }, loadSTL, setPreset, selectAll, params, get work() { return work; }, get selected() { return selCount(); }, select: (ids) => { const set = new Set(ids); for (let t = 0; t < sel.length; t++) sel[t] = set.has(base.surfaceOf[t]) ? 1 : 0; updateSelectionHighlight(); return rebuildNow(); }, setSelMode, exportSTL };
 
