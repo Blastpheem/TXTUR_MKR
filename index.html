@@ -28,7 +28,8 @@
       <button id="btnSelAll" title="Select all surfaces (Ctrl+A)">All</button>
       <button id="btnSelInvert" title="Invert selection (I)">Invert</button>
       <button id="btnSelClear" title="Clear selection (Esc)">Clear</button>
-      <label class="inline" title="Max angle between neighbouring facets that still counts as the same surface">Angle <input type="number" id="angle" value="30" min="1" max="89" step="1" />°</label>
+      <button id="btnGrow" title="Grow selection by one ring of triangles">Grow</button>
+      <button id="btnShrink" title="Shrink selection by one ring of triangles">Shrink</button>
     </div>
     <div class="group">
       <span class="label">View</span>
@@ -37,11 +38,28 @@
       <button id="btnTint" class="active" title="Toggle selection tint">Tint</button>
     </div>
     <div class="spacer"></div>
-    <div class="hint">Click a surface to select · Shift/Ctrl+click to add · Alt+click to remove</div>
+    <div class="hint">Click to select · Shift+click to add · Alt+click (or Alt+paint) to remove</div>
   </header>
 
   <main>
     <aside id="panel">
+      <section>
+        <h2>Selection</h2>
+        <div class="seg">
+          <button data-selmode="surface" title="Pick whole surfaces bounded by edges sharper than the edge break angle (1)">Surface</button>
+          <button data-selmode="fill" title="Grow from the clicked point until the cutoff angle or a sharp edge (2)">Smart fill</button>
+          <button data-selmode="brush" title="Paint any area with a round brush (3). Alt+drag erases. [ and ] change the size">Brush</button>
+        </div>
+        <p class="muted" data-for="surface">Click a face. A surface ends where neighbouring facets turn more than the edge break angle.</p>
+        <p class="muted" data-for="fill">Click a point. The fill spreads until the surface turns more than the cutoff angle from where you clicked, and never crosses an edge sharper than the edge break angle.</p>
+        <p class="muted" data-for="brush">Drag on the model to paint an area. Alt+drag erases. Orbit with right-drag.</p>
+        <div class="ctl" data-key="creaseAngle" data-min="1" data-max="90" data-step="1" data-label="Edge break angle" data-unit="°" data-for="surface fill brush"></div>
+        <div class="ctl" data-key="cutoffAngle" data-min="1" data-max="90" data-step="1" data-label="Cutoff angle" data-unit="°" data-for="fill brush"></div>
+        <div class="ctl" data-key="brushRadius" data-min="0.2" data-max="100" data-step="0.1" data-label="Brush radius" data-unit="mm" data-log="1" data-for="brush"></div>
+        <label class="check" data-for="brush" title="Brush only paints faces within the cutoff angle of where the stroke started"><input type="checkbox" id="brushLimit" /> Limit brush to cutoff angle</label>
+        <label class="check" data-for="brush" title="Brush does not spread across edges sharper than the edge break angle"><input type="checkbox" id="brushStopEdges" /> Stop brush at sharp edges</label>
+        <div class="ctl" data-key="selDetail" data-min="0.1" data-max="20" data-step="0.01" data-label="Selection detail" data-unit="mm" data-log="1" data-for="fill brush" title="Size of the triangles used for selecting areas. Smaller gives smoother area borders."></div>
+      </section>
       <section>
         <h2>Texture</h2>
         <div class="row">

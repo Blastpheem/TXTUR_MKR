@@ -84,3 +84,8 @@ input[type=color] { width: 64px; height: 24px; border: 1px solid var(--line); ba
 .hidden { display: none !important; }
 label.inline { color: var(--muted); font-size: 12px; margin-left: 6px; display: flex; align-items: center; gap: 4px; }
 label.inline input { width: 46px; background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px; font: inherit; }
+.seg { display: flex; gap: 0; margin-bottom: 6px; }
+.seg button { flex: 1; border-radius: 0; margin-left: -1px; }
+.seg button:first-child { border-radius: 5px 0 0 5px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 5px 5px 0; }
+#panel p.muted { margin: 4px 0 8px; line-height: 1.4; }

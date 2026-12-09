@@ -4,7 +4,8 @@ import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { computeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
-import { weld, detectSurfaces, subdivide, regionInfo } from './mesh.js';
+import { weld, detectSurfaces, subdivide, regionInfo, faceNormals } from './mesh.js';
+import { triangleAdjacency, triangleCentroids, floodSelect, growShrink } from './select.js';
 import { toGrey, processHeight, analyze, preset, toRGBA, MAX_SIZE } from './texture.js';
 import { displace, projectionFrame, resolveProjection } from './displace.js';
 import { zipStore } from './zip.js';
@@ -16,7 +17,8 @@ const $ = (id) => document.getElementById(id);
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
   seamless: true, seamBlend: 0.15, black: 0, white: 1, gamma: 1, blur: 0, invert: false, channel: 'luma',
-  projection: 'auto', fitWrap: true, autoRes: true, scale: 10, aspect: 1, rotation: 0, offsetU: 0, offsetV: 0, blendSharpness: 4,
+  projection: 'auto', fitWrap: true, autoRes: true,
+  selMode: 'surface', creaseAngle: 30, cutoffAngle: 25, brushRadius: 3, brushLimit: false, brushStopEdges: true, selDetail: 0, scale: 10, aspect: 1, rotation: 0, offsetU: 0, offsetV: 0, blendSharpness: 4,
   height: 0.6, midlevel: 0, falloff: 2, falloffCurve: 'smooth', resolution: 0.5,
   lightAz: 40, lightEl: 45, lightInt: 2.6, ambient: 0.55, lightFollow: false, shadows: true, matColor: '#c9ccd1',
 };
@@ -32,6 +34,7 @@ const saveParams = () => { try { localStorage.setItem('txtur-params', JSON.strin
 
 const HEIGHT_KEYS = new Set(['seamless', 'seamBlend', 'black', 'white', 'gamma', 'blur', 'invert']);
 const DISP_KEYS = new Set(['projection', 'scale', 'aspect', 'rotation', 'offsetU', 'offsetV', 'blendSharpness', 'height', 'midlevel', 'falloff', 'falloffCurve', 'fitWrap']);
+const SEL_KEYS = new Set(['creaseAngle', 'cutoffAngle', 'brushRadius', 'brushLimit', 'brushStopEdges', 'selDetail']);
 const LIGHT_KEYS = new Set(['lightAz', 'lightEl', 'lightInt', 'ambient', 'lightFollow', 'shadows', 'matColor']);
 
 // ---------------------------------------------------------------- scene
@@ -123,7 +126,8 @@ renderer.setAnimationLoop(() => {
 
 // ---------------------------------------------------------------- state
 let base = null;        // welded STL: { positions, indices, surfaceOf, count, radius, name }
-let selected = new Set();
+let sel = null;        // Uint8Array: 1 = base triangle selected
+let detectTimer = 0;
 let work = null;        // subdivided working mesh + region info
 let rawMap = null;      // grey map from image (before processing)
 let srcCanvas = null;   // original image, for preview
@@ -172,7 +176,7 @@ bindSelect('projection', 'projection');
 bindSelect('falloffCurve', 'falloffCurve');
 bindSelect('channel', 'channel');
 bindSelect('matColor', 'matColor');
-for (const id of ['invert', 'lightFollow', 'shadows', 'seamless', 'fitWrap', 'autoRes']) {
+for (const id of ['invert', 'lightFollow', 'shadows', 'seamless', 'fitWrap', 'autoRes', 'brushLimit', 'brushStopEdges']) {
   const el = $(id);
   el.checked = !!params[id];
   el.addEventListener('change', () => { params[id] = el.checked; onParam(id); });
@@ -191,6 +195,9 @@ function onParam(k) {
   if (k === 'resolution') { if (params.autoRes) { params.autoRes = false; $('autoRes').checked = false; saveParams(); } scheduleRebuild(); updateStats(); return; }
   if (k === 'autoRes') { scheduleRebuild(); return; }
   if (LIGHT_KEYS.has(k)) { updateLight(); return; }
+  if (k === 'creaseAngle') { clearTimeout(detectTimer); detectTimer = setTimeout(redetect, 300); return; }
+  if (k === 'selDetail') { clearTimeout(detectTimer); detectTimer = setTimeout(() => base && prepareBase(base.welded, base.name), 400); return; }
+  if (k === 'brushRadius') { updateBrushCursor(); return; }
 }
 
 function updateBlendVisibility() {
@@ -261,9 +268,51 @@ function loadSTL(buffer, name) {
     }
     const diag = box.getSize(new THREE.Vector3()).length();
     const welded = weld(shifted, Math.max(1e-6, diag * 1e-6));
-    base = { ...welded, name, radius: Math.max(1, diag / 2) };
-    detect();
+    welded.diag = diag;
     model.position.set(0, 0, 0); model.rotation.set(0, 0, 0); model.scale.set(1, 1, 1);
+    params.selDetail = 0; // automatic for each new model
+    sel = null;
+    buildBase(welded, name);
+
+    // Grid and default resolution sized to the model.
+    const size = Math.pow(10, Math.ceil(Math.log10(diag * 1.5)));
+    grid.scale.setScalar(size / 200);
+    shadowCatcher.scale.setScalar(size);
+    let stored = null; try { stored = localStorage.getItem('txtur-params'); } catch { /* ignore */ }
+    if (!stored) ctlInputs.resolution(Math.max(0.1, +(diag / 300).toFixed(2)), false);
+    if (!params.brushRadius || params.brushRadius > diag) ctlInputs.brushRadius(+(diag / 20).toFixed(2), false);
+
+    $('empty').classList.add('hidden');
+    $('btnExportStl').disabled = false;
+  }).then(() => rebuildNow()).then(() => { frame(); setTool(tool); });
+}
+
+/** Re-run base preparation (e.g. after a selection-detail change). */
+function prepareBase(welded, name) {
+  return busy('Preparing selection mesh…', () => buildBase(welded, name)).then(() => rebuildNow());
+}
+
+/**
+ * The base mesh is the STL refined so no edge is longer than the selection
+ * detail: big CAD triangles are split so the brush and fill tools can select
+ * any area, not just whole facets.
+ */
+function buildBase(welded, name) {
+  const diag = welded.diag;
+  const nt0 = welded.indices.length / 3;
+  let detail = params.selDetail > 0 ? params.selDetail : diag / 150;
+  const all = new Uint8Array(nt0).fill(1);
+  const zero = new Int32Array(nt0);
+  const r = subdivide(welded.positions, welded.indices, all, zero, detail, Math.max(600_000, nt0));
+  if (!(params.selDetail > 0)) ctlInputs.selDetail(+detail.toFixed(3), false);
+  base = { positions: r.positions, indices: r.indices, welded, name, radius: Math.max(1, diag / 2) };
+  const fn = faceNormals(base.positions, base.indices);
+  base.normals = fn.normals;
+  base.areas = fn.areas;
+  base.adj = triangleAdjacency(base.indices, base.positions.length / 3);
+  base.centroids = triangleCentroids(base.positions, base.indices);
+  base.scratch = new Uint32Array(base.indices.length / 3);
+  detect();
 
     const pg = new THREE.BufferGeometry();
     pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(base.positions), 3));
@@ -273,6 +322,8 @@ function loadSTL(buffer, name) {
     pg.computeBoundsTree({ indirect: true });
     pickMesh.geometry.dispose();
     pickMesh.geometry = pg;
+    const ring = brushCursor;
+    ring.visible = false;
     hoverMesh.geometry.dispose();
     hoverMesh.geometry = new THREE.BufferGeometry();
     hoverMesh.geometry.setAttribute('position', pg.getAttribute('position'));
@@ -282,21 +333,15 @@ function loadSTL(buffer, name) {
       o.geometry = new THREE.BufferGeometry();
       o.geometry.setAttribute('position', pg.getAttribute('position'));
     }
+}
 
-    // Grid and default resolution sized to the model.
-    const size = Math.pow(10, Math.ceil(Math.log10(diag * 1.5)));
-    grid.scale.setScalar(size / 200);
-    shadowCatcher.scale.setScalar(size);
-    let stored = null; try { stored = localStorage.getItem('txtur-params'); } catch { /* ignore */ }
-    if (!stored) ctlInputs.resolution(Math.max(0.1, +(diag / 300).toFixed(2)), false);
-
-    $('empty').classList.add('hidden');
-    $('btnExportStl').disabled = false;
-  }).then(() => rebuildNow()).then(() => { frame(); setTool(tool); });
+function redetect() {
+  if (!base) return;
+  busy('Detecting surfaces…', () => { detect(); }).then(() => rebuildNow());
 }
 
 function detect() {
-  const { surfaceOf, count } = detectSurfaces(base.positions, base.indices, +$('angle').value || 30);
+  const { surfaceOf, count } = detectSurfaces(base.positions, base.indices, params.creaseAngle || 30);
   base.surfaceOf = surfaceOf;
   base.count = count;
   // Triangles grouped by surface (counting sort) for hover highlighting.
@@ -308,7 +353,7 @@ function detect() {
   for (let t = 0; t < surfaceOf.length; t++) order[fillp[surfaceOf[t]]++] = t;
   base.surfStart = start;
   base.surfOrder = order;
-  selected = new Set();
+  if (!sel || sel.length !== surfaceOf.length) sel = new Uint8Array(surfaceOf.length);
   hovered = -1;
 }
 
@@ -325,9 +370,9 @@ function rebuildNow() {
   return busy('Building surface mesh…', () => {
     const nt = base.indices.length / 3;
     const triSel = new Uint8Array(nt);
-    for (let t = 0; t < nt; t++) triSel[t] = selected.has(base.surfaceOf[t]) ? 1 : 0;
+    triSel.set(sel);
     let m = { positions: base.positions, indices: base.indices, triSel, triSurf: base.surfaceOf, limited: false };
-    if (heightMap && selected.size) {
+    if (heightMap && selCount()) {
       if (params.autoRes) ctlInputs.resolution(autoResolution(triSel), false);
       builtForScale = params.scale;
       m = subdivide(base.positions, base.indices, triSel, base.surfaceOf, params.resolution, TRI_BUDGET);
@@ -380,13 +425,18 @@ function rebuildNow() {
   });
 }
 
-function updateSelectionHighlight() {
+function updateSelectionHighlight(fast = false) {
+  if (!base || !sel) return;
   const nt = base.indices.length / 3;
   const I = base.indices;
   const tris = [];
-  for (let t = 0; t < nt; t++) if (selected.has(base.surfaceOf[t])) tris.push(I[t * 3], I[t * 3 + 1], I[t * 3 + 2]);
+  for (let t = 0; t < nt; t++) if (sel[t]) tris.push(I[t * 3], I[t * 3 + 1], I[t * 3 + 2]);
   selMesh.geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(tris), 1));
-  // Outline = edges used by exactly one selected triangle.
+  // Outline = edges used by exactly one selected triangle (skipped while
+  // painting; drawn when the stroke ends).
+  selLines.visible = tintOn && !fast;
+  selMesh.visible = tintOn;
+  if (fast) return;
   const nv = base.positions.length / 3;
   const cnt = new Map();
   for (let i = 0; i < tris.length; i += 3) {
@@ -433,7 +483,7 @@ function autoResolution(triSel) {
 
 /** With auto resolution, re-mesh when the tile size changed a lot. */
 function maybeAutoRebuild() {
-  if (!params.autoRes || !builtForScale || !heightMap || !selected.size) return;
+  if (!params.autoRes || !builtForScale || !heightMap || !selCount()) return;
   const r = params.scale / builtForScale;
   if (r < 0.8 || r > 1.25) scheduleRebuild();
 }
@@ -567,69 +617,174 @@ function updateMeshInfo() {
 }
 
 // ---------------------------------------------------------------- selection
-let hovered = -1;
+let hovered = -1;          // hovered surface id (surface mode)
+let hoverKey = '';
 const raycaster = new THREE.Raycaster();
 raycaster.firstHitOnly = true;
 const ndc = new THREE.Vector2();
 
-function pickSurface(ev) {
-  if (!base) return -1;
+function selCount() { if (!sel) return 0; let n = 0; for (let i = 0; i < sel.length; i++) n += sel[i]; return n; }
+
+/** Raycast the base mesh: { tri, point (model-local), normal } or null. */
+function pick(ev) {
+  if (!base) return null;
   const r = renderer.domElement.getBoundingClientRect();
   ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
   raycaster.setFromCamera(ndc, camera);
   const hit = raycaster.intersectObject(pickMesh, false)[0];
-  return hit ? base.surfaceOf[hit.faceIndex] : -1;
+  if (!hit) return null;
+  const t = hit.faceIndex;
+  return { tri: t, point: model.worldToLocal(hit.point.clone()), normal: [base.normals[t * 3], base.normals[t * 3 + 1], base.normals[t * 3 + 2]] };
 }
 
-function setHover(s) {
-  if (s === hovered) return;
-  hovered = s;
-  if (s < 0) { hoverMesh.visible = false; requestRender(); setStatus(); return; }
-  const a = base.surfStart[s], b = base.surfStart[s + 1];
-  const idx = new Uint32Array((b - a) * 3);
-  for (let i = a; i < b; i++) {
-    const t = base.surfOrder[i];
-    idx[(i - a) * 3] = base.indices[t * 3];
-    idx[(i - a) * 3 + 1] = base.indices[t * 3 + 1];
-    idx[(i - a) * 3 + 2] = base.indices[t * 3 + 2];
+/** Triangles the current selection mode would pick from a hit. */
+function regionFromHit(h, refNormal) {
+  if (params.selMode === 'surface') {
+    const s = base.surfaceOf[h.tri];
+    return Array.from(base.surfOrder.subarray(base.surfStart[s], base.surfStart[s + 1]));
+  }
+  if (params.selMode === 'fill') {
+    return floodSelect(h.tri, base.normals, base.adj, { creaseDeg: params.creaseAngle, cutoffDeg: params.cutoffAngle, scratch: base.scratch });
+  }
+  return floodSelect(h.tri, base.normals, base.adj, {
+    creaseDeg: params.brushStopEdges ? params.creaseAngle : null,
+    cutoffDeg: params.brushLimit ? params.cutoffAngle : null,
+    refNormal,
+    center: [h.point.x, h.point.y, h.point.z], radius: params.brushRadius, centroids: base.centroids, scratch: base.scratch,
+  });
+}
+
+function showHover(tris) {
+  if (!tris || !tris.length) { hoverMesh.visible = false; requestRender(); return; }
+  const idx = new Uint32Array(tris.length * 3);
+  for (let i = 0; i < tris.length; i++) {
+    const t = tris[i];
+    idx[i * 3] = base.indices[t * 3]; idx[i * 3 + 1] = base.indices[t * 3 + 1]; idx[i * 3 + 2] = base.indices[t * 3 + 2];
   }
   hoverMesh.geometry.setIndex(new THREE.BufferAttribute(idx, 1));
   hoverMesh.visible = true;
   requestRender();
+}
+
+// Brush cursor: a ring lying on the surface.
+const brushCursor = new THREE.Mesh(new THREE.RingGeometry(0.92, 1, 64), new THREE.MeshBasicMaterial({ color: 0xffd166, depthTest: false, transparent: true, opacity: 0.9, side: THREE.DoubleSide }));
+brushCursor.renderOrder = 5;
+brushCursor.visible = false;
+model.add(brushCursor);
+function updateBrushCursor(h) {
+  if (h) {
+    brushCursor.position.copy(h.point);
+    brushCursor.lookAt(h.point.clone().add(new THREE.Vector3(...h.normal)));
+    brushCursor.position.addScaledVector(new THREE.Vector3(...h.normal), base.radius * 0.002);
+  }
+  brushCursor.scale.setScalar(params.brushRadius);
+  requestRender();
+}
+
+function hoverAt(ev) {
+  const h = gumball.axis ? null : pick(ev);
+  if (params.selMode === 'brush') {
+    brushCursor.visible = !!h && tool === 'select';
+    if (h) updateBrushCursor(h);
+    hoverMesh.visible = false;
+    hovered = -1;
+    requestRender();
+    setStatus();
+    return;
+  }
+  brushCursor.visible = false;
+  if (!h) { hovered = -1; hoverKey = ''; showHover(null); setStatus(); return; }
+  hovered = base.surfaceOf[h.tri];
+  const key = params.selMode === 'surface' ? 's' + hovered : 't' + h.tri;
+  if (key !== hoverKey) { hoverKey = key; showHover(regionFromHit(h)); }
   setStatus();
 }
 
 let moveQueued = null;
+let painting = null;       // { add, refNormal } during a brush stroke
 renderer.domElement.addEventListener('pointermove', (ev) => {
-  if (ev.buttons) return;
+  if (ev.buttons && !painting) return;
   if (!moveQueued) requestAnimationFrame(() => {
     const e = moveQueued; moveQueued = null;
-    setHover(gumball.axis ? -1 : pickSurface(e));
+    if (painting) paintAt(e); else hoverAt(e);
   });
   moveQueued = ev;
 });
-renderer.domElement.addEventListener('pointerleave', () => setHover(-1));
+renderer.domElement.addEventListener('pointerleave', () => { hovered = -1; hoverKey = ''; showHover(null); brushCursor.visible = false; setStatus(); });
+
+function applyTris(tris, mode) {
+  if (mode === 'replace') sel.fill(0);
+  const v = mode === 'remove' ? 0 : 1;
+  for (const t of tris) sel[t] = v;
+}
+
+function paintAt(ev) {
+  const h = pick(ev);
+  if (!h) return;
+  updateBrushCursor(h);
+  applyTris(regionFromHit(h, painting.refNormal), painting.add ? 'add' : 'remove');
+  updateSelectionHighlight(true);
+  requestRender();
+}
+
+// Brush strokes: capture phase so orbiting is suppressed while painting.
+renderer.domElement.addEventListener('pointerdown', (ev) => {
+  if (tool !== 'select' || params.selMode !== 'brush' || ev.button !== 0 || gumball.axis || !base) return;
+  const h = pick(ev);
+  if (!h) return;
+  orbit.enabled = false;
+  painting = { add: !ev.altKey, refNormal: h.normal };
+  renderer.domElement.setPointerCapture(ev.pointerId);
+  paintAt(ev);
+}, { capture: true });
 
 let downAt = null;
-renderer.domElement.addEventListener('pointerdown', (ev) => { downAt = ev.button === 0 && !gumball.axis ? [ev.clientX, ev.clientY] : null; });
+renderer.domElement.addEventListener('pointerdown', (ev) => { downAt = ev.button === 0 && !gumball.axis && !painting ? [ev.clientX, ev.clientY] : null; });
 renderer.domElement.addEventListener('pointerup', (ev) => {
+  if (painting) {
+    painting = null;
+    orbit.enabled = true;
+    updateSelectionHighlight();
+    scheduleRebuild();
+    setStatus();
+    return;
+  }
   if (!downAt || ev.button !== 0) return;
   const moved = Math.hypot(ev.clientX - downAt[0], ev.clientY - downAt[1]);
   downAt = null;
-  if (moved > 4) return;
-  const s = pickSurface(ev);
-  if (ev.altKey) { if (s >= 0) selected.delete(s); }
-  else if (ev.shiftKey || ev.ctrlKey || ev.metaKey) { if (s >= 0) { if (selected.has(s)) selected.delete(s); else selected.add(s); } }
-  else { selected = new Set(s >= 0 ? [s] : []); }
+  if (moved > 4 || !base || params.selMode === 'brush') return;
+  const h = pick(ev);
+  const tris = h ? regionFromHit(h) : [];
+  if (ev.altKey) applyTris(tris, 'remove');
+  else if (ev.shiftKey || ev.ctrlKey || ev.metaKey) {
+    // Shift-click toggles a region that is already fully selected.
+    const all = tris.length && tris.every((t) => sel[t]);
+    applyTris(tris, all ? 'remove' : 'add');
+  } else applyTris(tris, 'replace');
   updateSelectionHighlight();
   requestRender();
   scheduleRebuild();
   setStatus();
 });
 
-function selectAll() { if (base) { selected = new Set(Array.from({ length: base.count }, (_, i) => i)); scheduleRebuild(); } }
-function selectInvert() { if (base) { const n = new Set(); for (let i = 0; i < base.count; i++) if (!selected.has(i)) n.add(i); selected = n; scheduleRebuild(); } }
-function selectClear() { if (base && selected.size) { selected = new Set(); scheduleRebuild(); } }
+function selectAll() { if (base) { sel.fill(1); updateSelectionHighlight(); scheduleRebuild(); setStatus(); } }
+function selectInvert() { if (base) { for (let i = 0; i < sel.length; i++) sel[i] ^= 1; updateSelectionHighlight(); scheduleRebuild(); setStatus(); } }
+function selectClear() { if (base && selCount()) { sel.fill(0); updateSelectionHighlight(); scheduleRebuild(); setStatus(); } }
+function selectGrow(dir) { if (base) { sel = growShrink(sel, base.adj, dir); updateSelectionHighlight(); scheduleRebuild(); setStatus(); } }
+
+function setSelMode(m) {
+  params.selMode = m;
+  saveParams();
+  document.querySelectorAll('[data-selmode]').forEach((b) => b.classList.toggle('active', b.dataset.selmode === m));
+  document.querySelectorAll('[data-for]').forEach((el) => { el.style.display = el.dataset.for.split(' ').includes(m) ? '' : 'none'; });
+  hoverKey = '';
+  showHover(null);
+  brushCursor.visible = false;
+  if (tool !== 'select') setTool('select');
+}
+document.querySelectorAll('[data-selmode]').forEach((b) => b.addEventListener('click', () => setSelMode(b.dataset.selmode)));
+$('btnGrow').addEventListener('click', () => selectGrow(1));
+$('btnShrink').addEventListener('click', () => selectGrow(-1));
 
 // ---------------------------------------------------------------- tools & view
 let tool = 'select';
@@ -663,7 +818,6 @@ $('btnFrame').addEventListener('click', frame);
 $('btnSelAll').addEventListener('click', selectAll);
 $('btnSelInvert').addEventListener('click', selectInvert);
 $('btnSelClear').addEventListener('click', selectClear);
-$('angle').addEventListener('change', () => { if (base) busy('Detecting surfaces…', () => { detect(); rebuildNow(); }); });
 
 function setStatus(msg) {
   if (msg) { $('status').textContent = msg; return; }
@@ -672,9 +826,14 @@ function setStatus(msg) {
     base.name,
     `${(base.indices.length / 3).toLocaleString()} tris`,
     `${base.count} surfaces`,
-    `${selected.size} selected`,
   ];
-  if (hovered >= 0) parts.push(`hover: surface ${hovered + 1}`);
+  const n = selCount();
+  if (n) {
+    let area = 0;
+    for (let t = 0; t < sel.length; t++) if (sel[t]) area += base.areas[t];
+    parts.push(`selected ${area < 100 ? area.toFixed(1) : Math.round(area).toLocaleString()} mm²`);
+  } else parts.push('nothing selected');
+  if (hovered >= 0 && params.selMode === 'surface') parts.push(`hover: surface ${hovered + 1}`);
   $('status').textContent = parts.join('  ·  ');
 }
 
@@ -766,11 +925,17 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'f') frame();
   else if (k === 'i') selectInvert();
   else if (k === 'escape') selectClear();
+  else if (k === '1') setSelMode('surface');
+  else if (k === '2') setSelMode('fill');
+  else if (k === '3') setSelMode('brush');
+  else if (k === '[' ) ctlInputs.brushRadius(params.brushRadius / 1.2, true);
+  else if (k === ']') ctlInputs.brushRadius(params.brushRadius * 1.2, true);
 });
 
 // Exposed for automated testing.
-window.__txtur = { mesh: { subdivide }, get base() { return base; }, loadSTL, setPreset, selectAll, params, get work() { return work; }, get selected() { return selected; }, select: (ids) => { selected = new Set(ids); return rebuildNow(); }, exportSTL };
+window.__txtur = { mesh: { subdivide }, get base() { return base; }, loadSTL, setPreset, selectAll, params, get work() { return work; }, get selected() { return selCount(); }, select: (ids) => { const set = new Set(ids); for (let t = 0; t < sel.length; t++) sel[t] = set.has(base.surfaceOf[t]) ? 1 : 0; updateSelectionHighlight(); return rebuildNow(); }, setSelMode, exportSTL };
 
 updateLight();
 updateStats();
 setTool('select');
+setSelMode(params.selMode || 'surface');

@@ -9,7 +9,11 @@ texture is applied as real geometry (displacement) that you can export back to S
 - **STL import** (binary or ASCII), drag & drop or `Ctrl+O`. Models are centred on the build plate.
 - **Viewport** with orbit camera, directional key light (azimuth / elevation / intensity, optional "follow camera"), ambient light, shadows and a grid.
 - **Gumball** (move `W`, rotate `E`, scale `R`) to place the model. Export applies the transform.
-- **Surface selector** (`S`): click a surface to select it, Shift/Ctrl+click to add or toggle, Alt+click to remove, `Ctrl+A` all, `I` invert, `Esc` clear. A surface is a connected group of facets whose normals differ by less than the *Angle* setting (default 30°), so a cylinder wall or a flat face is one surface.
+- **Selection tools** (left panel, keys `1` `2` `3`):
+  - **Surface**: click a face; a surface ends where facets turn more than the *edge break angle*.
+  - **Smart fill**: click a point; the area grows until the surface turns more than the *cutoff angle* from the clicked point, and never crosses an edge sharper than the edge break angle.
+  - **Brush**: paint any area (radius in mm, `[` / `]` to resize, Alt+drag erases), optionally limited to the cutoff angle and stopped at sharp edges.
+  - Shift+click adds, Alt+click removes, plus All / Invert / Clear / Grow / Shrink. *Selection detail* sets how finely the model is split for area selection.
 - **Texture panel**
   - Import any image (PNG/JPG/…), or use presets: knurl, hex, leather, noise, ribs, dots.
   - **Analysis**: histogram, range, contrast, detail level, tileable-edge check, detected repeat period and feature size (in px and in mm at the current scale), and a suggested mesh resolution.

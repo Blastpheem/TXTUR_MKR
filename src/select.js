@@ -1,0 +1,88 @@
+// Area selection on a triangle mesh: adjacency, smart fill with angle
+// cutoffs, and brush painting. Pure functions on typed arrays.
+
+/** Neighbour triangle across each edge (t*3+e, edge e = corner e→e+1), or -1. */
+export function triangleAdjacency(indices, nv) {
+  const nt = indices.length / 3;
+  const adj = new Int32Array(nt * 3).fill(-1);
+  const open = new Map();
+  for (let t = 0; t < nt; t++) {
+    for (let e = 0; e < 3; e++) {
+      const a = indices[t * 3 + e], b = indices[t * 3 + ((e + 1) % 3)];
+      const k = a < b ? a * nv + b : b * nv + a;
+      const o = open.get(k);
+      if (o === undefined) open.set(k, t * 3 + e);
+      else if (o >= 0) { adj[t * 3 + e] = o / 3 | 0; adj[o] = t; open.set(k, -1); }
+      // A third triangle on the same edge (non-manifold) stays unlinked.
+    }
+  }
+  return adj;
+}
+
+export function triangleCentroids(positions, indices) {
+  const nt = indices.length / 3;
+  const c = new Float32Array(nt * 3);
+  for (let t = 0; t < nt; t++) {
+    for (let k = 0; k < 3; k++) {
+      c[t * 3 + k] = (positions[indices[t * 3] * 3 + k] + positions[indices[t * 3 + 1] * 3 + k] + positions[indices[t * 3 + 2] * 3 + k]) / 3;
+    }
+  }
+  return c;
+}
+
+let STAMP = 0;
+const dot = (n, a, b) => n[a * 3] * n[b * 3] + n[a * 3 + 1] * n[b * 3 + 1] + n[a * 3 + 2] * n[b * 3 + 2];
+
+/**
+ * Flood fill from a seed triangle.
+ * opts.creaseDeg: never cross an edge whose two faces differ by more than this.
+ * opts.cutoffDeg: only include faces within this angle of the seed face's
+ *   normal (or of opts.refNormal, e.g. the normal where a brush stroke began).
+ * opts.center + opts.radius: only include faces whose centroid is within radius.
+ * opts.centroids: required with radius.
+ * Returns an array of triangle ids.
+ */
+export function floodSelect(seed, normals, adj, opts = {}) {
+  const nt = adj.length / 3;
+  const crease = opts.creaseDeg != null ? Math.cos((opts.creaseDeg * Math.PI) / 180) : -2;
+  const cutoff = opts.cutoffDeg != null ? Math.cos((opts.cutoffDeg * Math.PI) / 180) : -2;
+  const r2 = opts.radius != null ? opts.radius * opts.radius : Infinity;
+  const C = opts.centroids, P = opts.center, R = opts.refNormal;
+  const seen = opts.scratch && opts.scratch.length >= nt ? opts.scratch : new Uint32Array(nt);
+  const stamp = ++STAMP;
+  const out = [seed];
+  seen[seed] = stamp;
+  const stack = [seed];
+  while (stack.length) {
+    const t = stack.pop();
+    for (let e = 0; e < 3; e++) {
+      const o = adj[t * 3 + e];
+      if (o < 0 || seen[o] === stamp) continue;
+      if (dot(normals, t, o) < crease) continue;
+      if (R) { if (normals[o * 3] * R[0] + normals[o * 3 + 1] * R[1] + normals[o * 3 + 2] * R[2] < cutoff) continue; }
+      else if (dot(normals, seed, o) < cutoff) continue;
+      if (r2 !== Infinity) {
+        const dx = C[o * 3] - P[0], dy = C[o * 3 + 1] - P[1], dz = C[o * 3 + 2] - P[2];
+        if (dx * dx + dy * dy + dz * dz > r2) continue;
+      }
+      seen[o] = stamp;
+      out.push(o);
+      stack.push(o);
+    }
+  }
+  return out;
+}
+
+/** Grow (+1) or shrink (-1) a per-triangle selection by one ring. */
+export function growShrink(sel, adj, dir) {
+  const nt = sel.length;
+  const out = sel.slice();
+  for (let t = 0; t < nt; t++) {
+    if (dir > 0 && !sel[t]) {
+      for (let e = 0; e < 3; e++) { const o = adj[t * 3 + e]; if (o >= 0 && sel[o]) { out[t] = 1; break; } }
+    } else if (dir < 0 && sel[t]) {
+      for (let e = 0; e < 3; e++) { const o = adj[t * 3 + e]; if (o < 0 || !sel[o]) { out[t] = 0; break; } }
+    }
+  }
+  return out;
+}
