@@ -1,6 +1,6 @@
 // Texture displacement: maps the processed heightmap onto the selected
 // region and moves vertices along their normals.
-import { sample } from './texture.js';
+import { sample, sampleCubic } from './texture.js';
 
 /** Projection frame for the selected region (computed once per selection). */
 export function projectionFrame(positions, region) {
@@ -123,12 +123,13 @@ export function displace(out, base, region, frame, map, p) {
   const H = p.height, mid = p.midlevel;
   const fall = Math.max(0, p.falloff);
   const sharp = p.blendSharpness || 4;
+  const cubic = p.cubic !== false;
 
   const tex = (x, y) => {
     // x,y in mm → rotate → tile space.
     const u = (x * cr - y * sr) * su + p.offsetU;
     const v = (x * sr + y * cr) * sv + p.offsetV;
-    return sample(map, u, v);
+    return cubic ? sampleCubic(map, u, v) : sample(map, u, v);
   };
 
   for (let v = 0; v < nv; v++) {

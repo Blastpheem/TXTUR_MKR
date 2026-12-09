@@ -111,3 +111,22 @@ test('auto projection detects a cylinder wall and its axis', () => {
   assert.ok(Math.abs(Math.abs(f.axis[0]) - 1) < 1e-3);
   assert.ok(Math.abs(f.radius - r) < 0.2);
 });
+
+import { greyFromPixels, downsampleArea, buildPyramid, sampleCubic } from '../src/texture.js';
+test('16-bit pixels keep full precision; area downsample and pyramid average correctly', () => {
+  const w = 8, h = 4, d = new Uint16Array(w * h);
+  for (let i = 0; i < w * h; i++) d[i] = i * 1000 + 1;
+  const g = greyFromPixels(d, w, h, 1, 65535);
+  assert.ok(Math.abs(g.data[1] - 1001 / 65535) < 1e-7);
+  const ds = downsampleArea(g, 4);
+  assert.equal(ds.w, 4); assert.equal(ds.h, 2);
+  assert.ok(Math.abs(ds.data[0] - (g.data[0] + g.data[1] + g.data[8] + g.data[9]) / 4) < 1e-6);
+  const big = preset('noise', 64);
+  const pyr = buildPyramid(big);
+  assert.equal(pyr[1].w, 32);
+  const mean = (m) => m.data.reduce((a, b) => a + b, 0) / m.data.length;
+  assert.ok(Math.abs(mean(pyr[0]) - mean(pyr[2])) < 1e-4);
+  // Bicubic reproduces pixel centres exactly.
+  const x = 10, y = 20;
+  assert.ok(Math.abs(sampleCubic(big, (x + 0.5) / 64, 1 - (y + 0.5) / 64) - big.data[y * 64 + x]) < 1e-6);
+});

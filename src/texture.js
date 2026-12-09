@@ -289,3 +289,85 @@ export function toRGBA(map) {
   }
   return out;
 }
+
+/**
+ * Grey map from raw pixel data with any channel count and bit depth
+ * (8- or 16-bit, as decoded from PNG). maxVal is 255 or 65535.
+ */
+export function greyFromPixels(data, w, h, channels, maxVal, channel = 'luma') {
+  const out = new Float32Array(w * h);
+  const inv = 1 / maxVal;
+  for (let i = 0; i < w * h; i++) {
+    const o = i * channels;
+    let v;
+    if (channels < 3) v = data[o];
+    else if (channel === 'r') v = data[o];
+    else if (channel === 'g') v = data[o + 1];
+    else if (channel === 'b') v = data[o + 2];
+    else v = 0.2126 * data[o] + 0.7152 * data[o + 1] + 0.0722 * data[o + 2];
+    out[i] = v * inv;
+  }
+  return { data: out, w, h };
+}
+
+/** Area-average downsample so the longest side is at most maxSize. */
+export function downsampleArea(map, maxSize) {
+  const { data, w, h } = map;
+  const s = Math.max(w, h) / maxSize;
+  if (s <= 1) return map;
+  const nw = Math.max(1, Math.round(w / s)), nh = Math.max(1, Math.round(h / s));
+  const out = new Float32Array(nw * nh);
+  const sx = w / nw, sy = h / nh;
+  for (let y = 0; y < nh; y++) {
+    const y0 = Math.floor(y * sy), y1 = Math.max(y0 + 1, Math.floor((y + 1) * sy));
+    for (let x = 0; x < nw; x++) {
+      const x0 = Math.floor(x * sx), x1 = Math.max(x0 + 1, Math.floor((x + 1) * sx));
+      let acc = 0;
+      for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) acc += data[yy * w + xx];
+      out[y * nw + x] = acc / ((x1 - x0) * (y1 - y0));
+    }
+  }
+  return { data: out, w: nw, h: nh };
+}
+
+/**
+ * Pre-filtered levels (each half the size of the previous, wrap-aware box
+ * filter). Sampling a level whose pixel size matches the mesh spacing avoids
+ * aliasing when the image has more detail than the mesh can hold.
+ */
+export function buildPyramid(map) {
+  const levels = [map];
+  let m = map;
+  while (Math.min(m.w, m.h) >= 16) {
+    const nw = m.w >> 1, nh = m.h >> 1;
+    const out = new Float32Array(nw * nh);
+    for (let y = 0; y < nh; y++) {
+      for (let x = 0; x < nw; x++) {
+        const a = (2 * y) * m.w + 2 * x, b = (2 * y + 1) * m.w + 2 * x;
+        out[y * nw + x] = (m.data[a] + m.data[a + 1] + m.data[b] + m.data[b + 1]) * 0.25;
+      }
+    }
+    m = { data: out, w: nw, h: nh };
+    levels.push(m);
+  }
+  return levels;
+}
+
+/** Bicubic (Catmull-Rom) sample with wrap-around tiling. u,v in tile units. */
+export function sampleCubic(map, u, v) {
+  const { data, w, h } = map;
+  const x = (u - Math.floor(u)) * w - 0.5 + w;
+  const y = (1 - (v - Math.floor(v))) * h - 0.5 + h;
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const fx = x - xi, fy = y - yi;
+  const fx2 = fx * fx, fx3 = fx2 * fx, fy2 = fy * fy, fy3 = fy2 * fy;
+  const ax = 0.5 * (-fx3 + 2 * fx2 - fx), bx = 0.5 * (3 * fx3 - 5 * fx2 + 2), cx = 0.5 * (-3 * fx3 + 4 * fx2 + fx), dx = 0.5 * (fx3 - fx2);
+  const ay = 0.5 * (-fy3 + 2 * fy2 - fy), by = 0.5 * (3 * fy3 - 5 * fy2 + 2), cy = 0.5 * (-3 * fy3 + 4 * fy2 + fy), dy = 0.5 * (fy3 - fy2);
+  const x0 = (xi - 1) % w, x1 = xi % w, x2 = (xi + 1) % w, x3 = (xi + 2) % w;
+  const row = (r) => {
+    const o = (r % h) * w;
+    return ax * data[o + x0] + bx * data[o + x1] + cx * data[o + x2] + dx * data[o + x3];
+  };
+  const acc = ay * row(yi - 1) + by * row(yi) + cy * row(yi + 1) + dy * row(yi + 2);
+  return acc < 0 ? 0 : acc > 1 ? 1 : acc;
+}

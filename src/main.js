@@ -6,7 +6,8 @@ import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { computeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import { weld, detectSurfaces, subdivide, regionInfo, faceNormals } from './mesh.js';
 import { triangleAdjacency, triangleCentroids, floodSelect, growShrink } from './select.js';
-import { toGrey, processHeight, analyze, preset, toRGBA, MAX_SIZE } from './texture.js';
+import { processHeight, analyze, preset, toRGBA, greyFromPixels, downsampleArea, buildPyramid } from './texture.js';
+import { decode as decodePng } from 'fast-png';
 import { displace, projectionFrame, resolveProjection } from './displace.js';
 import { zipStore } from './zip.js';
 
@@ -17,7 +18,7 @@ const $ = (id) => document.getElementById(id);
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
   seamless: true, seamBlend: 0.15, black: 0, white: 1, gamma: 1, blur: 0, invert: false, channel: 'luma',
-  projection: 'auto', fitWrap: true, autoRes: true,
+  projection: 'auto', fitWrap: true, autoRes: true, imgMax: 4096, cubic: true, antiAlias: true, imgPpi: 300, ppiScale: false,
   selMode: 'surface', creaseAngle: 30, cutoffAngle: 25, brushRadius: 3, brushLimit: false, brushStopEdges: true, selDetail: 0, scale: 10, aspect: 1, rotation: 0, offsetU: 0, offsetV: 0, blendSharpness: 4,
   height: 0.6, midlevel: 0, falloff: 2, falloffCurve: 'smooth', resolution: 0.5,
   lightAz: 40, lightEl: 45, lightInt: 2.6, ambient: 0.55, lightFollow: false, shadows: true, matColor: '#c9ccd1',
@@ -131,7 +132,8 @@ let detectTimer = 0;
 let work = null;        // subdivided working mesh + region info
 let rawMap = null;      // grey map from image (before processing)
 let srcCanvas = null;   // original image, for preview
-let srcImage = null;    // decoded image (for channel changes)
+let srcImage = null;    // decoded pixels { data, w, h, channels, maxVal, bits } (for channel / size changes)
+let pyramid = null;     // pre-filtered levels of heightMap
 let heightMap = null;   // processed map used for displacement
 let analysis = null;
 let texLabel = '';
@@ -175,8 +177,9 @@ const bindSelect = (id, key) => {
 bindSelect('projection', 'projection');
 bindSelect('falloffCurve', 'falloffCurve');
 bindSelect('channel', 'channel');
+bindSelect('imgMax', 'imgMax');
 bindSelect('matColor', 'matColor');
-for (const id of ['invert', 'lightFollow', 'shadows', 'seamless', 'fitWrap', 'autoRes', 'brushLimit', 'brushStopEdges']) {
+for (const id of ['ppiScale', 'cubic', 'antiAlias', 'invert', 'lightFollow', 'shadows', 'seamless', 'fitWrap', 'autoRes', 'brushLimit', 'brushStopEdges']) {
   const el = $(id);
   el.checked = !!params[id];
   el.addEventListener('change', () => { params[id] = el.checked; onParam(id); });
@@ -184,8 +187,10 @@ for (const id of ['invert', 'lightFollow', 'shadows', 'seamless', 'fitWrap', 'au
 
 function onParam(k) {
   saveParams();
-  if (k === 'channel') { if (srcImage) setImage(srcImage, texLabel); return; }
-  if (HEIGHT_KEYS.has(k)) { scheduleHeight(); return; }
+  if (k === 'channel' || k === 'imgMax') { if (srcImage) setImage(srcImage, texLabel); return; }
+  if (k === 'cubic' || k === 'antiAlias') { displaceNow(); return; }
+  if (k === 'imgPpi' || k === 'ppiScale') { applyPpiScale(); return; }
+  if (HEIGHT_KEYS.has(k)) { if (k === 'seamless' || k === 'seamBlend') applyPpiScale(); scheduleHeight(); return; }
   if (DISP_KEYS.has(k)) {
     if (k === 'projection') updateBlendVisibility();
     scheduleDisplace(); updateStats();
@@ -461,7 +466,7 @@ function scheduleDisplace() {
   dispQueued = true;
   requestAnimationFrame(() => { dispQueued = false; displaceNow(); });
 }
-const TRI_BUDGET = 3_500_000;
+const TRI_BUDGET = 4_000_000;
 let builtForScale = 0;
 
 /** Mesh resolution fine enough for the texture, capped by the triangle budget. */
@@ -477,8 +482,8 @@ function autoResolution(triSel) {
   }
   // Longest-edge bisection gives roughly area / (0.23 · res²) triangles.
   const minRes = Math.sqrt(area / (0.23 * TRI_BUDGET * 0.85));
-  // 0.08 mm is below what FDM/resin printers resolve; finer only bloats files.
-  return +Math.min(5, Math.max(0.08, suggestedRes(), minRes)).toFixed(3);
+  // 0.05 mm is at the limit of what resin printers resolve.
+  return +Math.min(5, Math.max(0.05, suggestedRes(), minRes)).toFixed(3);
 }
 
 /** With auto resolution, re-mesh when the tile size changed a lot. */
@@ -492,7 +497,7 @@ function displaceNow() {
   if (!work || !workMesh) return;
   const attr = workMesh.geometry.getAttribute('position');
   const src = work.scratch;
-  displace(src, work.positions, work.region, work.frame, heightMap, params);
+  displace(src, work.positions, work.region, work.frame, samplingMap(), params);
   const dst = attr.array, tw = work.toWork;
   for (let i = 0; i < tw.length; i++) {
     const j = tw[i] * 3;
@@ -507,18 +512,22 @@ function displaceNow() {
 }
 
 // ---------------------------------------------------------------- texture
-function setImage(img, label) {
-  srcImage = img;
+/** Build the grey map from decoded pixels at the chosen sample size. */
+function setImage(px, label) {
+  if (px !== srcImage && px.ppi) ctlInputs.imgPpi(Math.round(px.ppi), false);
+  srcImage = px;
   texLabel = label;
-  const s = Math.min(1, MAX_SIZE / Math.max(img.width, img.height));
-  const w = Math.max(8, Math.round(img.width * s)), h = Math.max(8, Math.round(img.height * s));
+  applyPpiScale(false);
+  const full = greyFromPixels(px.data, px.w, px.h, px.channels, px.maxVal, params.channel);
+  rawMap = downsampleArea(full, +params.imgMax || 4096);
+  // Preview canvas (small) from the grey map.
+  const pv = downsampleArea(full, 512);
   const c = document.createElement('canvas');
-  c.width = w; c.height = h;
-  const ctx = c.getContext('2d', { willReadFrequently: true });
-  ctx.drawImage(img, 0, 0, w, h);
+  c.width = pv.w; c.height = pv.h;
+  c.getContext('2d').putImageData(new ImageData(toRGBA(pv), pv.w, pv.h), 0, 0);
   srcCanvas = c;
-  rawMap = toGrey(ctx.getImageData(0, 0, w, h).data, w, h, params.channel);
-  textureChanged(`${label} · ${img.width}×${img.height}px`);
+  const used = rawMap.w === px.w ? 'full resolution' : `sampled at ${rawMap.w}×${rawMap.h}`;
+  textureChanged(`${label} · ${px.w}×${px.h}px · ${px.bits}-bit · ${used}`);
 }
 
 function setPreset(name) {
@@ -544,6 +553,7 @@ function textureChanged(label) {
 function computeHeight() {
   if (!rawMap) return;
   heightMap = processHeight(rawMap, params);
+  pyramid = buildPyramid(heightMap);
   const hc = document.createElement('canvas');
   hc.width = heightMap.w; hc.height = heightMap.h;
   hc.getContext('2d').putImageData(new ImageData(toRGBA(heightMap), heightMap.w, heightMap.h), 0, 0);
@@ -588,7 +598,9 @@ function updateStats() {
   const feat = Math.max(1, Math.min(analysis.x.corr, analysis.y.corr)) * 2;
   const fmt = (v, d = 2) => (+v).toFixed(d);
   const rows = [
-    ['Resolution', `${heightMap.w}×${heightMap.h}px`],
+    ['Height map', `${heightMap.w}×${heightMap.h}px${srcImage ? ` · ${srcImage.bits}-bit` : ''}`],
+    ['Image density', `${fmt(1 / mmPerPx, 1)} px/mm · ${Math.round(25.4 / mmPerPx).toLocaleString()} ppi`],
+    ['Mesh sampling', `${fmt(1 / params.resolution, 1)} /mm${samplingLevel() ? ` · filtered to ${pyramid[samplingLevel()].w}px` : ' · every pixel'}`],
     ['Range (raw)', `${fmt(analysis.min)}–${fmt(analysis.max)}`],
     ['Mean / contrast', `${fmt(proc.mean)} / ${fmt(proc.std)}`],
     ['Detail', proc.detail > 0.03 ? 'high' : proc.detail > 0.01 ? 'medium' : 'low'],
@@ -601,10 +613,37 @@ function updateStats() {
   updateMeshInfo();
 }
 
+/** "Size from ppi": tile size = image width in pixels / ppi (inches → mm). */
+function applyPpiScale(fire = true) {
+  const on = params.ppiScale && srcImage;
+  document.querySelectorAll('[data-key=scale] input').forEach((el) => { el.disabled = !!on; });
+  if (!on) return;
+  // Smart tiling crops the blend band off, so count only the pixels kept.
+  const px = params.seamless ? srcImage.w - Math.floor(srcImage.w * params.seamBlend) : srcImage.w;
+  ctlInputs.scale(+(px / params.imgPpi * 25.4).toFixed(3), fire);
+}
+
+/** Pixel size of the height map on the model, in mm. */
+function texelMM() { return heightMap ? params.scale / heightMap.w : 0; }
+
+/**
+ * Height map level to sample: with anti-aliasing on, the level whose pixel
+ * size is closest to (not larger than) the mesh spacing, so detail finer than
+ * the mesh can hold is averaged instead of aliasing into noise.
+ */
+function samplingLevel() {
+  if (!pyramid || !params.antiAlias) return 0;
+  const ratio = params.resolution / texelMM();
+  return Math.max(0, Math.min(pyramid.length - 1, Math.floor(Math.log2(Math.max(1, ratio)))));
+}
+function samplingMap() { return pyramid ? pyramid[samplingLevel()] : heightMap; }
+
 function suggestedRes() {
   if (!analysis || !heightMap) return params.resolution;
   const feat = Math.max(1, Math.min(analysis.x.corr, analysis.y.corr)) * 2;
-  return Math.min(5, Math.max(0.05, (feat * params.scale) / heightMap.w / 4));
+  // One mesh vertex per image pixel, or a quarter of the feature size if
+  // the image is very low resolution.
+  return Math.min(5, Math.max(0.05, Math.min(texelMM() * 1.0, (feat * params.scale) / heightMap.w / 4)));
 }
 
 function updateMeshInfo() {
@@ -850,12 +889,50 @@ $('btnAutoLevels').addEventListener('click', () => {
 });
 $('btnSuggestRes').addEventListener('click', () => { if (analysis) ctlInputs.resolution(suggestedRes(), true); });
 
+/**
+ * Decode an image at its native resolution and bit depth. PNGs are decoded
+ * directly (keeps 16-bit height maps); other formats go through the browser
+ * decoder with colour management and alpha premultiplication turned off, so
+ * the grey values are exactly what the file holds.
+ */
+async function decodeImage(file) {
+  const buf = await file.arrayBuffer();
+  const u8 = new Uint8Array(buf);
+  const isPng = u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4e && u8[3] === 0x47;
+  if (isPng) {
+    try {
+      const png = decodePng(u8);
+      const r = png.resolution;
+      const ppi = r && r.unit === 1 && r.x > 0 ? r.x * 0.0254 : null;
+      if (!png.palette && png.depth >= 8) {
+        return { data: png.data, w: png.width, h: png.height, channels: png.channels, maxVal: 2 ** png.depth - 1, bits: png.depth, ppi };
+      }
+    } catch (e) { console.warn('PNG decoder fallback', e); }
+  }
+  const bmp = await createImageBitmap(new Blob([buf]), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+  const c = document.createElement('canvas');
+  c.width = bmp.width; c.height = bmp.height;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(bmp, 0, 0);
+  const d = ctx.getImageData(0, 0, bmp.width, bmp.height).data;
+  bmp.close();
+  return { data: d, w: c.width, h: c.height, channels: 4, maxVal: 255, bits: 8, ppi: jpegPpi(u8) };
+}
+
+/** DPI from a JPEG's JFIF header, if present. */
+function jpegPpi(u8) {
+  if (u8[0] !== 0xff || u8[1] !== 0xd8 || u8[2] !== 0xff || u8[3] !== 0xe0) return null;
+  if (String.fromCharCode(u8[6], u8[7], u8[8], u8[9]) !== 'JFIF') return null;
+  const unit = u8[13], x = (u8[14] << 8) | u8[15];
+  if (!x || x === 1) return null;
+  return unit === 1 ? x : unit === 2 ? x * 2.54 : null;
+}
+
 function openImage(file) {
-  const url = URL.createObjectURL(file);
-  const img = new Image();
-  img.onload = () => { setImage(img, file.name); URL.revokeObjectURL(url); };
-  img.onerror = () => setStatus('Could not read image ' + file.name);
-  img.src = url;
+  busy('Reading image…', () => decodeImage(file))
+    .then((p) => p)
+    .then((px) => busy('Analyzing texture…', () => setImage(px, file.name)))
+    .catch((e) => setStatus('Could not read image ' + file.name + ': ' + (e && e.message)));
 }
 
 // ---------------------------------------------------------------- files

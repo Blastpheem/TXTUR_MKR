@@ -91,6 +91,11 @@
         </div>
         <label class="check" title="Cross-fades the image edges so tiles join without visible seams"><input type="checkbox" id="seamless" /> Smart tiling (seamless edges)</label>
         <div class="ctl" data-key="seamBlend" data-min="0.02" data-max="0.45" data-step="0.01" data-label="Seam blend width"></div>
+        <label class="ctl" title="Pixels read from the image (longest side). Higher keeps more detail; uses more memory."><span>Image sample size</span>
+          <select id="imgMax"><option value="1024">1024 px</option><option value="2048">2048 px</option><option value="4096">4096 px</option><option value="8192">8192 px (full)</option></select>
+        </label>
+        <label class="check" title="Smooth bicubic interpolation between image pixels"><input type="checkbox" id="cubic" /> Bicubic sampling</label>
+        <label class="check" title="Average image detail that is finer than the mesh, instead of letting it alias into noise"><input type="checkbox" id="antiAlias" /> Anti-alias to mesh spacing</label>
         <label class="ctl"><span>Channel</span>
           <select id="channel"><option value="luma">Luminance</option><option value="r">Red</option><option value="g">Green</option><option value="b">Blue</option></select>
         </label>
@@ -112,7 +117,9 @@
             <option value="spherical">Spherical</option>
           </select>
         </label>
-        <div class="ctl" data-key="scale" data-min="0.5" data-max="100" data-step="0.1" data-label="Scale (tile size)" data-unit="mm" data-log="1"></div>
+        <div class="ctl" data-key="scale" data-min="0.5" data-max="1000" data-step="0.1" data-label="Scale (tile size)" data-unit="mm" data-log="1"></div>
+        <label class="check" title="Set the tile size from the image's pixel count and its print resolution (ppi), so 1 image inch = 25.4 mm on the part"><input type="checkbox" id="ppiScale" /> Size tile from image ppi</label>
+        <div class="ctl" data-key="imgPpi" data-min="10" data-max="2400" data-step="1" data-label="Image ppi" data-log="1"></div>
         <div class="ctl" data-key="aspect" data-min="0.25" data-max="4" data-step="0.01" data-label="Aspect (V/U)" data-log="1"></div>
         <div class="ctl" data-key="rotation" data-min="-180" data-max="180" data-step="1" data-label="Rotation" data-unit="°"></div>
         <div class="ctl" data-key="offsetU" data-min="0" data-max="1" data-step="0.01" data-label="Offset U"></div>

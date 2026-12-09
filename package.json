@@ -17,6 +17,7 @@
   },
   "license": "MIT",
   "dependencies": {
+    "fast-png": "^8.0.0",
     "three": "^0.187.0",
     "three-mesh-bvh": "^0.10.0"
   },

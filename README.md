@@ -15,7 +15,9 @@ texture is applied as real geometry (displacement) that you can export back to S
   - **Brush**: paint any area (radius in mm, `[` / `]` to resize, Alt+drag erases), optionally limited to the cutoff angle and stopped at sharp edges.
   - Shift+click adds, Alt+click removes, plus All / Invert / Clear / Grow / Shrink. *Selection detail* sets how finely the model is split for area selection.
 - **Texture panel**
-  - Import any image (PNG/JPG/…), or use presets: knurl, hex, leather, noise, ribs, dots.
+  - Import any image (PNG/JPG/…), or use presets: knurl, hex, leather, noise, ribs, dots. Images are read at native resolution (sample size up to 8192 px), PNG height maps keep their full 16-bit precision, and no colour management or alpha premultiplication is applied.
+  - **Size tile from image ppi**: tile size = image pixels / ppi (read from the file's DPI when present), so a 300 ppi scan maps 1:1.
+  - **Sampling**: bicubic interpolation, plus anti-aliasing that averages image detail finer than the mesh spacing. Auto resolution targets one mesh vertex per image pixel (down to 0.05 mm, within a 4M triangle budget). The analysis shows image density (px/mm, ppi) against mesh sampling.
   - **Analysis**: histogram, range, contrast, detail level, tileable-edge check, detected repeat period and feature size (in px and in mm at the current scale), and a suggested mesh resolution.
   - Processing: channel, black/white point, gamma, smoothing, invert, *Auto levels*.
   - **Mapping**: triplanar, planar, cylindrical or spherical projection; tile size (mm), aspect, rotation, offset.
