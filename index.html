@@ -37,6 +37,14 @@
     <div class="group">
       <span class="label">View</span>
       <button id="btnFrame" title="Frame object (F)">Frame</button>
+      <button id="btnOrtho" title="Switch between perspective and orthographic projection (O)">Persp</button>
+      <select id="viewSel" title="Snap to a standard view (T = top)">
+        <option value="" selected disabled hidden>Views</option>
+        <option value="top">Top</option><option value="bottom">Bottom</option>
+        <option value="front">Front</option><option value="back">Back</option>
+        <option value="left">Left</option><option value="right">Right</option>
+        <option value="iso">Isometric</option>
+      </select>
       <button id="btnWire" title="Toggle wireframe">Wire</button>
       <button id="btnTint" class="active" title="Show or hide the selection outline">Outline</button>
     </div>

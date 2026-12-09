@@ -58,9 +58,12 @@ viewport.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x22252b);
-const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 10000);
-camera.up.set(0, 0, 1);
-camera.position.set(120, -160, 110);
+const perspCam = new THREE.PerspectiveCamera(40, 1, 0.1, 10000);
+perspCam.up.set(0, 0, 1);
+perspCam.position.set(120, -160, 110);
+const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10000);
+orthoCam.up.set(0, 0, 1);
+let camera = perspCam;
 const orbit = new OrbitControls(camera, renderer.domElement);
 orbit.enableDamping = true;
 orbit.dampingFactor = 0.12;
@@ -119,8 +122,71 @@ scene.add(gumball.getHelper());
 function resize() {
   const w = viewport.clientWidth, h = viewport.clientHeight;
   renderer.setSize(w, h);
-  camera.aspect = w / h;
-  camera.updateProjectionMatrix();
+  perspCam.aspect = w / h;
+  perspCam.updateProjectionMatrix();
+  updateOrthoFrustum();
+  requestRender();
+}
+
+// ---------------------------------------------------------------- projection & standard views
+// The orthographic camera shows the same framing as the perspective one at
+// the orbit target's distance; switching keeps the view where it is.
+let orthoHalf = 50; // half height of the ortho view at zoom 1 (mm)
+function updateOrthoFrustum() {
+  const a = (viewport.clientWidth || 1) / (viewport.clientHeight || 1);
+  orthoCam.left = -orthoHalf * a; orthoCam.right = orthoHalf * a;
+  orthoCam.top = orthoHalf; orthoCam.bottom = -orthoHalf;
+  orthoCam.updateProjectionMatrix();
+}
+function setProjection(ortho) {
+  const from = camera, to = ortho ? orthoCam : perspCam;
+  if (from !== to) {
+    const dist = from.position.distanceTo(orbit.target);
+    const halfFov = THREE.MathUtils.degToRad(perspCam.fov / 2);
+    if (ortho) {
+      orthoHalf = dist * Math.tan(halfFov) / (perspCam.zoom || 1);
+      orthoCam.zoom = 1;
+    } else {
+      // Put the perspective camera at the distance that shows the same size.
+      let want = (orthoHalf / orthoCam.zoom) / Math.tan(halfFov);
+      // Never end up inside the part when coming back from a close ortho zoom.
+      if (workMesh) {
+        const sph = new THREE.Box3().setFromObject(workMesh).getBoundingSphere(new THREE.Sphere());
+        want = Math.max(want, sph.center.distanceTo(orbit.target) + sph.radius * 1.05);
+      }
+      const dir = from.position.clone().sub(orbit.target).normalize();
+      from.position.copy(orbit.target).addScaledVector(dir, want);
+    }
+    to.position.copy(from.position);
+    to.quaternion.copy(from.quaternion);
+    if (ortho) { orthoCam.far = perspCam.far; orthoCam.near = -perspCam.far; }
+    camera = to;
+    updateOrthoFrustum();
+    perspCam.updateProjectionMatrix();
+    orbit.object = camera;
+    gumball.camera = camera;
+    orbit.update();
+  }
+  $('btnOrtho').classList.toggle('active', ortho);
+  $('btnOrtho').textContent = ortho ? 'Ortho' : 'Persp';
+  requestRender();
+}
+const VIEWS = {
+  top: [0, 0, 1], bottom: [0, 0, -1], front: [0, -1, 0], back: [0, 1, 0],
+  left: [-1, 0, 0], right: [1, 0, 0], iso: [1, -1, 0.8],
+};
+function setView(name) {
+  const d = VIEWS[name];
+  if (!d) return;
+  const dir = new THREE.Vector3(...d).normalize();
+  // Looking straight along the up axis needs a hair of tilt for the orbit
+  // controls; it is far too small to see.
+  if (Math.abs(dir.z) > 0.9999) dir.set(0, -1e-4 * Math.sign(dir.z), Math.sign(dir.z)).normalize();
+  const dist = camera.position.distanceTo(orbit.target);
+  camera.position.copy(orbit.target).addScaledVector(dir, dist);
+  camera.lookAt(orbit.target);
+  orbit.update();
+  if (params.lightFollow) updateLight();
   requestRender();
 }
 new ResizeObserver(resize).observe(viewport);
@@ -1379,11 +1445,17 @@ function frame() {
   if (!workMesh) return;
   const box = new THREE.Box3().setFromObject(workMesh);
   const sph = box.getBoundingSphere(new THREE.Sphere());
-  const dist = (sph.radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2))) * 0.85;
+  const dist = (sph.radius / Math.sin(THREE.MathUtils.degToRad(perspCam.fov / 2))) * 0.85;
   const dir = camera.position.clone().sub(orbit.target).normalize();
   orbit.target.copy(sph.center);
   camera.position.copy(sph.center).addScaledVector(dir, dist);
-  camera.near = dist / 1000; camera.far = dist * 20;
+  perspCam.near = dist / 1000; perspCam.far = dist * 20;
+  orthoCam.far = dist * 20; orthoCam.near = -dist * 20;
+  if (camera === orthoCam) {
+    orthoHalf = sph.radius * 1.05;
+    orthoCam.zoom = 1;
+    updateOrthoFrustum();
+  }
   camera.updateProjectionMatrix();
   orbit.update();
   requestRender();
@@ -1393,6 +1465,8 @@ let wire = false, tintOn = true;
 $('btnWire').addEventListener('click', (e) => { wire = !wire; material.wireframe = wire; e.target.classList.toggle('active', wire); requestRender(); });
 $('btnTint').addEventListener('click', (e) => { tintOn = !tintOn; selLines.visible = tintOn; selMesh.visible = false; e.target.classList.toggle('active', tintOn); requestRender(); });
 $('btnFrame').addEventListener('click', frame);
+$('btnOrtho').addEventListener('click', () => setProjection(camera !== orthoCam));
+$('viewSel').addEventListener('change', (e) => { setView(e.target.value); e.target.value = ''; e.target.blur(); });
 $('btnSelAll').addEventListener('click', selectAll);
 $('btnSelInvert').addEventListener('click', selectInvert);
 $('btnSelClear').addEventListener('click', selectClear);
@@ -1625,6 +1699,8 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'e') setTool('rotate');
   else if (k === 'r') setTool('scale');
   else if (k === 'f') frame();
+  else if (k === 'o') setProjection(camera !== orthoCam);
+  else if (k === 't') setView('top');
   else if (k === 'i') selectInvert();
   else if (k === 'escape') selectClear();
   else if (k === '1') setSelMode('surface');

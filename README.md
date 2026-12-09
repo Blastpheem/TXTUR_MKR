@@ -4,6 +4,8 @@ A desktop surface texturing tool for 3D-print models. Import an STL, pick one or
 more surfaces, import a texture image (or use a built-in pattern), and the
 texture is applied as real geometry (displacement) that you can export back to STL.
 
+- **View**: *Persp/Ortho* switches between perspective and orthographic projection (O); *Views* snaps to Top (T), Bottom, Front, Back, Left, Right or Isometric. Every selection tool works in both projections.
+
 ## Features
 
 - **STL import** (binary or ASCII), drag & drop or `Ctrl+O`. Models are centred on the build plate.
