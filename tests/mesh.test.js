@@ -148,3 +148,15 @@ test('tiling: offsets shift rows, overlap blends continuously, mirror is seamles
   assert.ok(jump(makeTiler(map, { overlap: 0.2 }, false)) < 0.02);
   assert.ok(jump(makeTiler(map, { mirror: true }, false)) < 0.02);
 });
+
+import { editHeight, prepareTile, cropMap, refinePeriod } from '../src/texture.js';
+test('pipeline: height map edits come first, seam blend only in the tiling stage', () => {
+  const raw = preset('stripes', 200);
+  const edited = editHeight(raw, { cropL: 0.1, cropR: 0.1, invert: true });
+  assert.equal(edited.w, 160);
+  assert.ok(Math.abs(edited.data[0] - (1 - raw.data[20])) < 1e-6);
+  assert.equal(prepareTile(edited, { seamless: false }), edited);
+  assert.ok(prepareTile(edited, { seamless: true, seamBlend: 0.1 }).w < 160);
+  assert.equal(cropMap(raw).w, 200);
+  assert.equal(refinePeriod(raw, 18, false), 20);
+});

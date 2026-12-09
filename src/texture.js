@@ -78,12 +78,25 @@ export function makeSeamless(map, band = 0.15) {
   return { data: out, w, h: nh };
 }
 
+/** Crop a map by fractions of its size from each side. */
+export function cropMap(map, l = 0, r = 0, t = 0, b = 0) {
+  if (!(l || r || t || b)) return map;
+  const { data, w, h } = map;
+  const x0 = Math.round(w * l), x1 = Math.max(x0 + 4, Math.round(w * (1 - r)));
+  const y0 = Math.round(h * t), y1 = Math.max(y0 + 4, Math.round(h * (1 - b)));
+  const nw = Math.min(w, x1) - x0, nh = Math.min(h, y1) - y0;
+  const out = new Float32Array(nw * nh);
+  for (let y = 0; y < nh; y++) out.set(data.subarray((y0 + y) * w + x0, (y0 + y) * w + x0 + nw), y * nw);
+  return { data: out, w: nw, h: nh };
+}
+
 /**
- * Apply processing settings to a raw grey map.
- * opts: { seamless, seamBlend, black, white, gamma, invert, blur }
+ * Stage 1 – height map editing, applied to the image before any tiling
+ * step: crop → smooth → levels / gamma → invert.
+ * opts: { cropL, cropR, cropT, cropB, blur, black, white, gamma, invert }
  */
-export function processHeight(raw, opts) {
-  if (opts.seamless) raw = makeSeamless(raw, opts.seamBlend ?? 0.15);
+export function editHeight(raw, opts) {
+  raw = cropMap(raw, opts.cropL, opts.cropR, opts.cropT, opts.cropB);
   const { w, h } = raw;
   let d = raw.data;
   const blur = Math.round(opts.blur || 0);
@@ -99,6 +112,41 @@ export function processHeight(raw, opts) {
     out[i] = v;
   }
   return { data: out, w, h };
+}
+
+/** Stage 2 – optional seam blend, applied to the edited height map. */
+export function prepareTile(edited, opts) {
+  return opts.seamless ? makeSeamless(edited, opts.seamBlend ?? 0.15) : edited;
+}
+
+/** Both stages (edit, then tile preparation). */
+export function processHeight(raw, opts) {
+  return prepareTile(editHeight(raw, opts), opts);
+}
+
+/**
+ * Exact repeat period near a rough estimate: tests every lag within
+ * ±radius and returns the one with the smallest mean difference.
+ */
+export function refinePeriod(map, rough, vertical, radius = 6) {
+  if (!rough) return 0;
+  const { data, w, h } = map;
+  const L = vertical ? h : w, lines = vertical ? w : h;
+  const step = Math.max(1, Math.floor(lines / 48));
+  let best = rough, bestErr = Infinity;
+  for (let lag = Math.max(2, rough - radius); lag <= Math.min(L - 2, rough + radius); lag++) {
+    let err = 0, n = 0;
+    for (let li = 0; li < lines; li += step) {
+      for (let i = 0; i + lag < L; i += 2) {
+        const a = vertical ? data[i * w + li] : data[li * w + i];
+        const b = vertical ? data[(i + lag) * w + li] : data[li * w + i + lag];
+        err += Math.abs(a - b); n++;
+      }
+    }
+    err /= Math.max(1, n);
+    if (err < bestErr) { bestErr = err; best = lag; }
+  }
+  return best;
 }
 
 /** Histogram, statistics, tileability and dominant feature period. */

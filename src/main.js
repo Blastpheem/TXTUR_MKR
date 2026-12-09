@@ -5,7 +5,7 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { computeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import { weld, detectSurfaces, subdivide, regionInfo, faceNormals } from './mesh.js';
 import { triangleAdjacency, triangleCentroids, floodSelect, growShrink } from './select.js';
-import { processHeight, analyze, preset, toRGBA, greyFromPixels, downsampleArea, buildPyramid } from './texture.js';
+import { editHeight, prepareTile, refinePeriod, analyze, preset, toRGBA, greyFromPixels, downsampleArea, buildPyramid } from './texture.js';
 import { decode as decodePng } from 'fast-png';
 import { displace, projectionFrame, resolveProjection } from './displace.js';
 import { makeTiler } from './tiling.js';
@@ -18,7 +18,7 @@ const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
-  seamless: true, seamBlend: 0.15, black: 0, white: 1, gamma: 1, blur: 0, invert: false, channel: 'luma',
+  seamless: false, seamBlend: 0.15, cropL: 0, cropR: 0, cropT: 0, cropB: 0, black: 0, white: 1, gamma: 1, blur: 0, invert: false, channel: 'luma',
   projection: 'auto', fitWrap: true, autoRes: true, imgMax: 4096, cubic: true, antiAlias: true, imgPpi: 300, ppiScale: false, tileOffset: 0, offsetDir: 'rows', overlap: 0, jitter: 0, mirror: false,
   selMode: 'surface', creaseAngle: 30, cutoffAngle: 25, brushRadius: 3, brushLimit: false, brushStopEdges: true, selDetail: 0, scale: 10, aspect: 1, rotation: 0, offsetU: 0, offsetV: 0, blendSharpness: 4,
   height: 0.6, midlevel: 0, falloff: 2, falloffCurve: 'smooth', resolution: 0.5,
@@ -28,13 +28,17 @@ const params = { ...DEFAULTS };
 try {
   const saved = JSON.parse(localStorage.getItem('txtur-params') || '{}');
   // v2 defaults: smart tiling and auto projection/resolution on.
-  if (!saved.v2) Object.assign(saved, { projection: 'auto', seamless: true, fitWrap: true, autoRes: true, v2: true });
+  if (!saved.v2) Object.assign(saved, { projection: 'auto', fitWrap: true, autoRes: true, v2: true });
+  // v3: seam blend moved to the tiling stage and is off unless chosen there.
+  if (!saved.v3) Object.assign(saved, { seamless: false, v3: true });
   Object.assign(params, saved);
 } catch { /* ignore */ }
 params.v2 = true;
+params.v3 = true;
+let editedMap = null;   // height map after step 1 (crop, levels…), before tiling
 const saveParams = () => { try { localStorage.setItem('txtur-params', JSON.stringify(params)); } catch { /* storage unavailable */ } };
 
-const HEIGHT_KEYS = new Set(['seamless', 'seamBlend', 'black', 'white', 'gamma', 'blur', 'invert']);
+const HEIGHT_KEYS = new Set(['cropL', 'cropR', 'cropT', 'cropB', 'seamless', 'seamBlend', 'black', 'white', 'gamma', 'blur', 'invert']);
 const DISP_KEYS = new Set(['projection', 'scale', 'aspect', 'rotation', 'offsetU', 'offsetV', 'blendSharpness', 'height', 'midlevel', 'falloff', 'falloffCurve', 'fitWrap', 'tileOffset', 'offsetDir', 'overlap', 'jitter', 'mirror']);
 const SEL_KEYS = new Set(['creaseAngle', 'cutoffAngle', 'brushRadius', 'brushLimit', 'brushStopEdges', 'selDetail']);
 const LIGHT_KEYS = new Set(['lightAz', 'lightEl', 'lightInt', 'ambient', 'lightFollow', 'shadows', 'matColor']);
@@ -191,7 +195,7 @@ function onParam(k) {
   if (k === 'channel' || k === 'imgMax') { if (srcImage) setImage(srcImage, texLabel); return; }
   if (k === 'cubic' || k === 'antiAlias') { displaceNow(); return; }
   if (k === 'imgPpi' || k === 'ppiScale') { applyPpiScale(); return; }
-  if (HEIGHT_KEYS.has(k)) { if (k === 'seamless' || k === 'seamBlend') applyPpiScale(); scheduleHeight(); return; }
+  if (HEIGHT_KEYS.has(k)) { if (k === 'seamless' || k === 'seamBlend' || k.startsWith('crop')) applyPpiScale(); scheduleHeight(); return; }
   if (DISP_KEYS.has(k)) {
     if (k === 'projection') updateBlendVisibility();
     scheduleDisplace(); updateStats(); scheduleTilingPreview();
@@ -516,7 +520,10 @@ function displaceNow() {
 // ---------------------------------------------------------------- texture
 /** Build the grey map from decoded pixels at the chosen sample size. */
 function setImage(px, label) {
-  if (px !== srcImage && px.ppi) ctlInputs.imgPpi(Math.round(px.ppi), false);
+  if (px !== srcImage) {
+    if (px.ppi) ctlInputs.imgPpi(Math.round(px.ppi), false);
+    for (const k of ['cropL', 'cropR', 'cropT', 'cropB']) ctlInputs[k](0, false); // new image: no crop
+  }
   srcImage = px;
   texLabel = label;
   applyPpiScale(false);
@@ -533,6 +540,7 @@ function setImage(px, label) {
 }
 
 function setPreset(name) {
+  for (const k of ['cropL', 'cropR', 'cropT', 'cropB']) ctlInputs[k](0, false);
   rawMap = preset(name, 512);
   const c = document.createElement('canvas');
   c.width = c.height = 512;
@@ -548,19 +556,23 @@ function textureChanged(label) {
   analysis = analyze(rawMap);
   const had = !!heightMap;
   computeHeight();
-  drawPreview($('cvSource'), srcCanvas);
+  drawSourceWithCrop();
   if (!had || params.autoRes) rebuildNow(); else displaceNow();
 }
 
 function computeHeight() {
   if (!rawMap) return;
-  heightMap = processHeight(rawMap, params);
+  // Step 1: the height map as edited. Step 2: tile preparation on top of it.
+  editedMap = editHeight(rawMap, params);
+  heightMap = prepareTile(editedMap, params);
   pyramid = buildPyramid(heightMap);
   scheduleTilingPreview();
+  const pv = downsampleArea(editedMap, 512);
   const hc = document.createElement('canvas');
-  hc.width = heightMap.w; hc.height = heightMap.h;
-  hc.getContext('2d').putImageData(new ImageData(toRGBA(heightMap), heightMap.w, heightMap.h), 0, 0);
+  hc.width = pv.w; hc.height = pv.h;
+  hc.getContext('2d').putImageData(new ImageData(toRGBA(pv), pv.w, pv.h), 0, 0);
   drawPreview($('cvHeight'), hc);
+  drawSourceWithCrop();
   updateStats();
 }
 
@@ -569,6 +581,44 @@ function scheduleHeight() {
   clearTimeout(heightTimer);
   heightTimer = setTimeout(() => { computeHeight(); displaceNow(); }, 30);
 }
+
+/** Source preview with the crop rectangle (the part used as one tile). */
+function drawSourceWithCrop() {
+  const cv = $('cvSource');
+  drawPreview(cv, srcCanvas);
+  if (!srcCanvas || !(params.cropL || params.cropR || params.cropT || params.cropB)) return;
+  const sc = Math.min(cv.width / srcCanvas.width, cv.height / srcCanvas.height);
+  const w = srcCanvas.width * sc, h = srcCanvas.height * sc, ox = (cv.width - w) / 2, oy = (cv.height - h) / 2;
+  const x0 = ox + w * params.cropL, x1 = ox + w * (1 - params.cropR), y0 = oy + h * params.cropT, y1 = oy + h * (1 - params.cropB);
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = 'rgba(0,0,0,.55)';
+  ctx.fillRect(ox, oy, w, y0 - oy); ctx.fillRect(ox, y1, w, oy + h - y1);
+  ctx.fillRect(ox, y0, x0 - ox, y1 - y0); ctx.fillRect(x1, y0, ox + w - x1, y1 - y0);
+  ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 1.5;
+  ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+}
+
+/** Crop to a whole number of detected repeats (from the current left/top). */
+function cropToPeriod() {
+  if (!rawMap || !analysis) return;
+  const fit = (rough, vertical, startFrac) => {
+    const L = vertical ? rawMap.h : rawMap.w;
+    const per = refinePeriod(rawMap, rough, vertical, Math.max(3, Math.ceil(L / 512) + 2));
+    if (!per) return null;
+    const avail = L * (1 - startFrac);
+    const n = Math.max(1, Math.floor(avail / per));
+    return Math.max(0, 1 - startFrac - (n * per) / L);
+  };
+  const r = fit(analysis.x.period, false, params.cropL);
+  const b = fit(analysis.y.period, true, params.cropT);
+  if (r == null && b == null) { setStatus('No clear repeat found in the image to crop to'); return; }
+  if (r != null) ctlInputs.cropR(+r.toFixed(4), false);
+  if (b != null) ctlInputs.cropB(+b.toFixed(4), false);
+  saveParams();
+  onParam('cropR');
+}
+$('btnCropPeriod').addEventListener('click', cropToPeriod);
+$('btnCropReset').addEventListener('click', () => { for (const k of ['cropL', 'cropR', 'cropT', 'cropB']) ctlInputs[k](0, false); onParam('cropL'); });
 
 function drawPreview(cv, src) {
   const ctx = cv.getContext('2d');
@@ -585,7 +635,7 @@ function updateStats() {
   const ctx = hc.getContext('2d');
   ctx.clearRect(0, 0, hc.width, hc.height);
   if (!heightMap || !analysis) { dl.innerHTML = '<dt>Import an image or choose a preset</dt><dd></dd>'; updateMeshInfo(); return; }
-  const proc = analyze(heightMap);
+  const proc = analyze(editedMap || heightMap);
   // Histogram of the processed height map, with raw histogram behind it.
   const draw = (hist, color) => {
     const mx = Math.max(...hist);
@@ -607,7 +657,7 @@ function updateStats() {
     ['Range (raw)', `${fmt(analysis.min)}–${fmt(analysis.max)}`],
     ['Mean / contrast', `${fmt(proc.mean)} / ${fmt(proc.std)}`],
     ['Detail', proc.detail > 0.03 ? 'high' : proc.detail > 0.01 ? 'medium' : 'low'],
-    ['Tileable edges', `<span class="${analysis.tileable}">${analysis.tileable}</span>`],
+    ['Tile edges match', `<span class="${proc.tileable}">${proc.tileable}</span>${params.seamless || params.mirror || params.overlap ? ' (tiling step fixes)' : ''}`],
     ['Repeat period', per ? `${per}px → ${fmt(per * mmPerPx)} mm` : 'none found'],
     ['Feature size', `${feat}px → ${fmt(feat * mmPerPx)} mm`],
     ['Suggested mesh res.', `≤ ${fmt(suggestedRes(), 2)} mm`],
@@ -696,8 +746,10 @@ function applyPpiScale(fire = true) {
   const on = params.ppiScale && srcImage;
   document.querySelectorAll('[data-key=scale] input').forEach((el) => { el.disabled = !!on; });
   if (!on) return;
-  // Smart tiling crops the blend band off, so count only the pixels kept.
-  const px = params.seamless ? srcImage.w - Math.floor(srcImage.w * params.seamBlend) : srcImage.w;
+  // Count only the pixels that end up in one tile: after the crop, and
+  // minus the band the seam blend removes.
+  let px = srcImage.w * (1 - params.cropL - params.cropR);
+  if (params.seamless) px -= Math.floor(px * params.seamBlend);
   ctlInputs.scale(+(px / params.imgPpi * 25.4).toFixed(3), fire);
 }
 

@@ -84,23 +84,32 @@
           <figure><canvas id="cvHeight" width="128" height="128"></canvas><figcaption>Height map</figcaption></figure>
         </div>
         <div id="texName" class="muted">No texture loaded</div>
+        <label class="ctl" title="Pixels read from the image (longest side). Higher keeps more detail; uses more memory."><span>Image sample size</span>
+          <select id="imgMax"><option value="1024">1024 px</option><option value="2048">2048 px</option><option value="4096">4096 px</option><option value="8192">8192 px (full)</option></select>
+        </label>
+        <label class="check" title="Smooth bicubic interpolation between image pixels"><input type="checkbox" id="cubic" /> Bicubic sampling</label>
+        <label class="check" title="Average image detail that is finer than the mesh, instead of letting it alias into noise"><input type="checkbox" id="antiAlias" /> Anti-alias to mesh spacing</label>
       </section>
 
       <section>
-        <h2>Analysis</h2>
+        <h2>Height map</h2>
+        <p class="muted stage">Step 1 · edit the height map itself. Everything here happens before any tiling.</p>
         <canvas id="cvHist" width="256" height="60"></canvas>
         <dl id="stats" class="stats"></dl>
         <div class="row">
           <button id="btnAutoLevels" class="wide" title="Stretch levels to the 2–98% range">Auto levels</button>
           <button id="btnSuggestRes" class="wide" title="Set mesh resolution fine enough for the texture features at the current scale">Suggest resolution</button>
         </div>
-        <label class="check" title="Cross-fades the image edges so tiles join without visible seams"><input type="checkbox" id="seamless" /> Smart tiling (seamless edges)</label>
-        <div class="ctl" data-key="seamBlend" data-min="0.02" data-max="0.45" data-step="0.01" data-label="Seam blend width"></div>
-        <label class="ctl" title="Pixels read from the image (longest side). Higher keeps more detail; uses more memory."><span>Image sample size</span>
-          <select id="imgMax"><option value="1024">1024 px</option><option value="2048">2048 px</option><option value="4096">4096 px</option><option value="8192">8192 px (full)</option></select>
-        </label>
-        <label class="check" title="Smooth bicubic interpolation between image pixels"><input type="checkbox" id="cubic" /> Bicubic sampling</label>
-        <label class="check" title="Average image detail that is finer than the mesh, instead of letting it alias into noise"><input type="checkbox" id="antiAlias" /> Anti-alias to mesh spacing</label>
+        <h3 class="sub">Crop to one tile</h3>
+        <div class="ctl" data-key="cropL" data-min="0" data-max="0.9" data-step="0.001" data-label="Crop left"></div>
+        <div class="ctl" data-key="cropR" data-min="0" data-max="0.9" data-step="0.001" data-label="Crop right"></div>
+        <div class="ctl" data-key="cropT" data-min="0" data-max="0.9" data-step="0.001" data-label="Crop top"></div>
+        <div class="ctl" data-key="cropB" data-min="0" data-max="0.9" data-step="0.001" data-label="Crop bottom"></div>
+        <div class="row">
+          <button id="btnCropPeriod" class="wide" title="Crop to a whole number of detected repeats, so the tile indexes exactly">Crop to repeat period</button>
+          <button id="btnCropReset" class="wide">Reset crop</button>
+        </div>
+        <h3 class="sub">Levels</h3>
         <label class="ctl"><span>Channel</span>
           <select id="channel"><option value="luma">Luminance</option><option value="r">Red</option><option value="g">Green</option><option value="b">Blue</option></select>
         </label>
@@ -135,6 +144,7 @@
 
       <section>
         <h2>Tiling</h2>
+        <p class="muted stage">Step 2 · how the edited height map repeats. Nothing here changes the height map above.</p>
         <canvas id="cvTiling" width="240" height="240" title="3 × 3 tiles as they will repeat on the part; dashed lines are tile borders"></canvas>
         <div class="seg small">
           <button data-tiledir="rows" title="Shift each row of tiles sideways (brick bond)">Offset rows</button>
@@ -144,6 +154,8 @@
         <div class="ctl" data-key="overlap" data-min="0" data-max="0.45" data-step="0.01" data-label="Tile overlap (blended)"></div>
         <div class="ctl" data-key="jitter" data-min="0" data-max="1" data-step="0.01" data-label="Random tile shift"></div>
         <label class="check" title="Flip every other tile so neighbouring edges always match"><input type="checkbox" id="mirror" /> Mirror alternate tiles</label>
+        <label class="check" title="Cross-fades the image edges so tiles join without visible seams"><input type="checkbox" id="seamless" /> Seam blend (cross-fade tile edges)</label>
+        <div class="ctl" data-key="seamBlend" data-min="0.02" data-max="0.45" data-step="0.01" data-label="Seam blend width"></div>
         <div class="row">
           <button class="wide" data-tilepreset="0,0,0" title="Plain grid">Grid</button>
           <button class="wide" data-tilepreset="0.5,0,0" title="Half offset, like brickwork">Brick ½</button>
