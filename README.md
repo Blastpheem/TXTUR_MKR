@@ -28,6 +28,11 @@ texture is applied as real geometry (displacement) that you can export back to S
   - **Mapping**: triplanar, planar, cylindrical or spherical projection; tile size (mm), aspect, rotation, offset.
   - **Tiling**: row (brick) or column (half-drop) tile offset, tile overlap with feathered blending between neighbouring tiles, random per-tile shift to hide repetition, mirror alternate tiles, presets (Grid, Brick ½, ⅓ + blend, Organic) and a live 3×3 tiling preview with tile borders.
   - **Displacement**: bump height (mm, negative = engrave), mid level, edge falloff distance (mm) and curve, mesh resolution.
+- **Texture creator** (toolbar *Texture creator*, the Texture panel's *Create texture…*, or `C`; `Esc` returns to the model). The TXTUR Graphic Lab pattern maker, built in:
+  - **Generate**: seamless procedural patterns (glyph grids of dots, plus/X, stars, hexes, 3-face cubes and more on square, brick or hex layouts; radial rings, ribs and waves, ogee cushions, scales, flower petals, pebble cells, organic worms) with size modulation by gradient, radial, ring, spiral, noise or sine fields, rotation, warps (noise, wave, bulge, swirl), edge profile, bevel and engrave. 16 presets, Randomize and undo.
+  - **Prep image**: crop, auto-trim, fill (crop, stretch, extend, mirror) and seamless-blend any image into a full square tile.
+  - **Use on model** sends the result straight to the Texture panel: generated patterns go as a 16-bit height map (white = raised) at 512–4096 px, so they displace the selected surfaces right away with all the usual mapping, tiling and displacement controls.
+  - Export PNG images, height maps and normal maps (OpenGL convention) up to 4096 px, and copy / load generator settings as JSON.
 - **Real-time preview**: all sliders update the displaced mesh live.
 - **Watertight output**: the selected area is refined with conforming longest-edge subdivision (no T-junctions or cracks), and vertices on the selection border never move, so the exported STL is as closed as the input.
 - **Export tool** (`Ctrl+S`): file name, binary or ASCII STL, units (mm / cm / in / m), whole part or textured area only, apply the gumball transform, place on the build plate, and (in the web version) a settings .json alongside. A mesh check shows final size, triangle count, file size, watertightness (and whether the imported STL already had open edges) and degenerate triangles before saving. In the web version the STL is delivered inside a .zip.
@@ -75,6 +80,7 @@ src/main.js              UI, viewport, selection, gumball, lighting
 src/mesh.js              welding, surface detection, subdivision, boundary distances
 src/texture.js           height-map processing, analysis, presets
 src/displace.js          projection and displacement
+src/creator.js           texture creator (pattern generator and image prep), in a shadow root
 scripts/create-shortcut.cjs  desktop shortcut for Windows / macOS / Linux
 tests/                   node:test unit tests
 ```

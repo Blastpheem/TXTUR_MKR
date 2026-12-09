@@ -12,6 +12,7 @@ import { displace, projectionFrame, resolveProjection } from './displace.js';
 import { makeTiler } from './tiling.js';
 import { zipStore } from './zip.js';
 import { readStep } from './step.js';
+import { createCreator } from './creator.js';
 import { buildExport, checkMesh, writeBinarySTL, writeAsciiSTL, estimateSize } from './export.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
@@ -1680,10 +1681,36 @@ function exportSTL() {
   });
 }
 
-window.addEventListener('dragover', (e) => { e.preventDefault(); $('drop').classList.remove('hidden'); });
+// ---------------------------------------------------------------- texture creator
+// The pattern generator / image prep tool. "Use on model" loads its height
+// map into the Texture panel exactly like an imported image.
+const creator = createCreator($('creatorHost'), {
+  getDownloads: () => downloads,
+  hosted: !!host,
+  close: () => creator.close(),
+  onClose: () => { $('btnCreator').classList.remove('active'); requestRender(); },
+  onUse: (px, label) => {
+    creator.close();
+    busy('Applying texture…', () => setImage(px, label))
+      .then(() => setStatus(selCount()
+        ? `${label} applied to the selected surfaces`
+        : base ? `${label} loaded. Select surfaces to apply it.` : `${label} loaded. Import an STL or STEP to apply it.`))
+      .catch((e) => setStatus('Could not use the texture: ' + (e && e.message)));
+  },
+});
+const toggleCreator = () => {
+  if (creator.isOpen()) { creator.close(); return; }
+  creator.open();
+  $('btnCreator').classList.add('active');
+};
+$('btnCreator').addEventListener('click', toggleCreator);
+$('btnCreateTex').addEventListener('click', toggleCreator);
+
+window.addEventListener('dragover', (e) => { if (creator.isOpen()) return; e.preventDefault(); $('drop').classList.remove('hidden'); });
 window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) $('drop').classList.add('hidden'); });
 window.addEventListener('drop', async (e) => {
   e.preventDefault();
+  if (creator.isOpen()) return;
   $('drop').classList.add('hidden');
   for (const f of e.dataTransfer.files) {
     if (/\.(stl|step|stp)$/i.test(f.name)) await openModel(f);
@@ -1693,7 +1720,9 @@ window.addEventListener('drop', async (e) => {
 
 window.addEventListener('keydown', (e) => {
   if (e.target.matches('input, select, textarea') || !$('exportDlg').classList.contains('hidden')) return;
+  if (creator.isOpen()) return; // the creator handles its own keys
   const k = e.key.toLowerCase();
+  if (k === 'c' && !e.ctrlKey && !e.metaKey && !e.altKey) { toggleCreator(); return; }
   if ((e.ctrlKey || e.metaKey) && k === 'o') { e.preventDefault(); $('fileStl').click(); return; }
   if ((e.ctrlKey || e.metaKey) && k === 's') { e.preventDefault(); openExport(); return; }
   if ((e.ctrlKey || e.metaKey) && k === 'a') { e.preventDefault(); selectAll(); return; }
