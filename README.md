@@ -24,7 +24,7 @@ texture is applied as real geometry (displacement) that you can export back to S
   - **Displacement**: bump height (mm, negative = engrave), mid level, edge falloff distance (mm) and curve, mesh resolution.
 - **Real-time preview**: all sliders update the displaced mesh live.
 - **Watertight output**: the selected area is refined with conforming longest-edge subdivision (no T-junctions or cracks), and vertices on the selection border never move, so the exported STL is as closed as the input.
-- **Export STL** (`Ctrl+S`) writes `<name>_textured.stl`.
+- **Export tool** (`Ctrl+S`): file name, binary or ASCII STL, units (mm / cm / in / m), whole part or textured area only, apply the gumball transform, place on the build plate, and (in the web version) a settings .json alongside. A mesh check shows final size, triangle count, file size, watertightness (and whether the imported STL already had open edges) and degenerate triangles before saving. In the web version the STL is delivered inside a .zip.
 
 ## Install and run
 

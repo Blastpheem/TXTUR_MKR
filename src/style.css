@@ -89,3 +89,14 @@ label.inline input { width: 46px; background: var(--panel2); color: var(--text);
 .seg button:first-child { border-radius: 5px 0 0 5px; margin-left: 0; }
 .seg button:last-child { border-radius: 0 5px 5px 0; }
 #panel p.muted { margin: 4px 0 8px; line-height: 1.4; }
+.modal { position: fixed; inset: 0; background: rgba(8,9,12,.62); display: flex; align-items: center; justify-content: center; z-index: 20; }
+.dialog { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; width: min(520px, 92vw); max-height: 90vh; overflow-y: auto; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+.dialog h3 { margin: 0 0 12px; font-size: 16px; }
+.dialog h4 { margin: 0 0 4px; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); }
+.field { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
+.field span { color: var(--muted); font-size: 12px; }
+.field input[type=text] { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; font: inherit; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.check-panel { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-top: 10px; }
+.actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.ok { color: #5fd38d; } .warn { color: #e6c35c; } .bad { color: #ef6f6f; }

@@ -166,6 +166,36 @@
     </div>
   </main>
 
+  <div id="exportDlg" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="exportTitle">
+    <form id="exportForm" class="dialog">
+      <h3 id="exportTitle">Export textured STL</h3>
+      <label class="field"><span>File name</span><input type="text" id="exName" spellcheck="false" /></label>
+      <div class="grid2">
+        <label class="field"><span>Format</span>
+          <select id="exFormat"><option value="binary">Binary STL (smaller)</option><option value="ascii">ASCII STL (text)</option></select>
+        </label>
+        <label class="field"><span>Units in file</span>
+          <select id="exUnit"><option value="mm">Millimetres</option><option value="cm">Centimetres</option><option value="in">Inches</option><option value="m">Metres</option></select>
+        </label>
+      </div>
+      <label class="field"><span>Include</span>
+        <select id="exInclude"><option value="all">Whole part (textured + untextured)</option><option value="selected">Textured area only (open shell)</option></select>
+      </label>
+      <label class="check"><input type="checkbox" id="exTransform" checked /> Apply gumball move / rotate / scale</label>
+      <label class="check"><input type="checkbox" id="exDrop" checked /> Place on build plate (lowest point at Z = 0)</label>
+      <label class="check" id="exSettingsRow"><input type="checkbox" id="exSettings" checked /> Include texture settings (.json) for later re-use</label>
+      <div class="check-panel">
+        <h4>Mesh check</h4>
+        <dl id="exCheck" class="stats"></dl>
+      </div>
+      <div id="exNote" class="muted"></div>
+      <div class="actions">
+        <button type="button" id="exCancel">Cancel</button>
+        <button type="submit" id="exSave" class="primary">Export</button>
+      </div>
+    </form>
+  </div>
+
   <input type="file" id="fileStl" accept=".stl" hidden />
   <input type="file" id="fileImg" accept="image/*" hidden />
   <script type="module" src="/src/main.js"></script>

@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
-import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { computeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import { weld, detectSurfaces, subdivide, regionInfo, faceNormals } from './mesh.js';
 import { triangleAdjacency, triangleCentroids, floodSelect, growShrink } from './select.js';
@@ -10,6 +9,7 @@ import { processHeight, analyze, preset, toRGBA, greyFromPixels, downsampleArea,
 import { decode as decodePng } from 'fast-png';
 import { displace, projectionFrame, resolveProjection } from './displace.js';
 import { zipStore } from './zip.js';
+import { buildExport, checkMesh, writeBinarySTL, writeAsciiSTL, estimateSize } from './export.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 
@@ -311,6 +311,7 @@ function buildBase(welded, name) {
   const r = subdivide(welded.positions, welded.indices, all, zero, detail, Math.max(600_000, nt0));
   if (!(params.selDetail > 0)) ctlInputs.selDetail(+detail.toFixed(3), false);
   base = { positions: r.positions, indices: r.indices, welded, name, radius: Math.max(1, diag / 2) };
+  base.inputCheck = checkMesh(welded.indices, Array.from({ length: nt0 }, (_, i) => i), welded.positions);
   const fn = faceNormals(base.positions, base.indices);
   base.normals = fn.normals;
   base.areas = fn.areas;
@@ -938,7 +939,7 @@ function openImage(file) {
 // ---------------------------------------------------------------- files
 $('btnImportStl').addEventListener('click', () => $('fileStl').click());
 $('fileStl').addEventListener('change', async (e) => { const f = e.target.files[0]; if (f) loadSTL(await f.arrayBuffer(), f.name); e.target.value = ''; });
-$('btnExportStl').addEventListener('click', exportSTL);
+$('btnExportStl').addEventListener('click', openExport);
 
 // When hosted as a Claude artifact, saving goes through the `downloads`
 // capability (STL is not an allowed extension there, so it is zipped).
@@ -955,25 +956,92 @@ if (host && typeof host.use === 'function') {
   }).catch(() => {});
 }
 
+// ---------------------------------------------------------------- export tool
+const exOpts = () => ({
+  matrix: $('exTransform').checked ? (model.updateMatrixWorld(true), model.matrixWorld.elements) : null,
+  dropToPlate: $('exDrop').checked,
+  unit: $('exUnit').value,
+  onlySelected: $('exInclude').value === 'selected',
+});
+let exCheckTimer = 0;
+
+function openExport() {
+  if (!work || !workMesh) return;
+  if (!$('exName').value || $('exName').dataset.model !== base.name) {
+    $('exName').value = (base.name || 'model').replace(/\.stl$/i, '') + '_textured';
+    $('exName').dataset.model = base.name;
+  }
+  $('exSettingsRow').style.display = downloads ? '' : 'none';
+  $('exportDlg').classList.remove('hidden');
+  refreshExportCheck();
+  $('exName').focus();
+  $('exName').select();
+}
+function closeExport() { $('exportDlg').classList.add('hidden'); }
+
+/** Mesh check and size preview for the current options. */
+function refreshExportCheck() {
+  clearTimeout(exCheckTimer);
+  const dl = $('exCheck');
+  dl.innerHTML = '<dt>Checking…</dt><dd></dd>';
+  exCheckTimer = setTimeout(() => {
+    const o = exOpts();
+    const b = buildExport(work.scratch, work.indices, work.triSel, o);
+    const chk = checkMesh(work.indices, b.kept, work.scratch);
+    const ascii = $('exFormat').value === 'ascii';
+    const bytes = estimateSize(b.count, ascii);
+    const u = o.unit, d = u === 'in' ? 3 : u === 'm' ? 4 : 2;
+    const mb = bytes / 1048576;
+    const row = (k, v, cls = '') => `<dt>${k}</dt><dd class="${cls}">${v}</dd>`;
+    const textured = heightMap && selCount() && params.height;
+    dl.innerHTML = [
+      row('Size', `${b.bbox.x.toFixed(d)} × ${b.bbox.y.toFixed(d)} × ${b.bbox.z.toFixed(d)} ${u}`),
+      row('Triangles', b.count.toLocaleString()),
+      row('File size', mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`, mb > 500 ? 'warn' : ''),
+      row('Watertight', chk.watertight ? 'yes' : o.onlySelected ? 'no (open shell, as chosen)' : `no: ${chk.open} open, ${chk.nonManifold} non-manifold edges`, chk.watertight ? 'ok' : o.onlySelected || !base.inputCheck.watertight ? 'warn' : 'bad'),
+      row('Imported STL', base.inputCheck.watertight ? 'watertight' : `already had ${base.inputCheck.open} open edges`, base.inputCheck.watertight ? 'ok' : 'warn'),
+      row('Degenerate triangles', chk.degenerate ? chk.degenerate.toLocaleString() : 'none', chk.degenerate ? 'warn' : 'ok'),
+      row('Texture applied', textured ? 'yes' : 'no: select an area and load a texture', textured ? 'ok' : 'warn'),
+    ].join('');
+    $('exNote').textContent = downloads
+      ? 'The STL is saved inside a .zip file (this viewer cannot save .stl files directly). Unzip it before slicing.'
+      : '';
+    $('exportDlg').dataset.ready = '1';
+  }, 30);
+}
+for (const id of ['exFormat', 'exUnit', 'exInclude', 'exTransform', 'exDrop']) $(id).addEventListener('change', refreshExportCheck);
+$('exCancel').addEventListener('click', closeExport);
+$('exportDlg').addEventListener('click', (e) => { if (e.target === $('exportDlg')) closeExport(); });
+$('exportDlg').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeExport(); } });
+$('exportForm').addEventListener('submit', (e) => { e.preventDefault(); exportSTL(); });
+
 function exportSTL() {
   if (!workMesh) return;
+  const stem = ($('exName').value.trim() || 'model_textured').replace(/\.stl$/i, '').replace(/[\\/:*?"<>|]+/g, '_');
+  const ascii = $('exFormat').value === 'ascii';
+  const o = exOpts();
+  closeExport();
   busy('Exporting STL…', () => {
-    model.updateMatrixWorld(true);
-    const data = new STLExporter().parse(workMesh, { binary: true });
-    const stem = (base.name || 'model').replace(/\.stl$/i, '') + '_textured';
+    const b = buildExport(work.scratch, work.indices, work.triSel, o);
+    const bytes = ascii ? writeAsciiSTL(b.soup, stem.replace(/\s+/g, '_')) : writeBinarySTL(b.soup);
     if (downloads) {
-      const zip = zipStore([{ name: stem + '.stl', data: new Uint8Array(data.buffer || data) }]);
-      downloads.save({ filename: stem + '.zip', data: zip })
-        .then(() => setStatus(`Saved ${stem}.zip (contains ${stem}.stl)`))
+      const files = [{ name: stem + '.stl', data: bytes }];
+      if ($('exSettings').checked) {
+        const meta = { app: 'TXTUR_MKR', model: base.name, texture: texLabel, units: o.unit, settings: params };
+        files.push({ name: stem + '_settings.json', data: new TextEncoder().encode(JSON.stringify(meta, null, 2)) });
+      }
+      downloads.save({ filename: stem + '.zip', data: zipStore(files) })
+        .then(() => setStatus(`Saved ${stem}.zip (contains ${stem}.stl, ${b.count.toLocaleString()} triangles)`))
         .catch((e) => setStatus(e && e.code === 'declined' ? 'Export cancelled' : 'Export failed: ' + ((e && e.message) || e)));
       return;
     }
     if (host) { setStatus('Saving files is not available in this view'); return; }
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([data], { type: 'model/stl' }));
+    a.href = URL.createObjectURL(new Blob([bytes], { type: 'model/stl' }));
     a.download = stem + '.stl';
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    setStatus(`Exported ${stem}.stl (${b.count.toLocaleString()} triangles)`);
   });
 }
 
@@ -989,10 +1057,10 @@ window.addEventListener('drop', async (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
-  if (e.target.matches('input, select, textarea')) return;
+  if (e.target.matches('input, select, textarea') || !$('exportDlg').classList.contains('hidden')) return;
   const k = e.key.toLowerCase();
   if ((e.ctrlKey || e.metaKey) && k === 'o') { e.preventDefault(); $('fileStl').click(); return; }
-  if ((e.ctrlKey || e.metaKey) && k === 's') { e.preventDefault(); exportSTL(); return; }
+  if ((e.ctrlKey || e.metaKey) && k === 's') { e.preventDefault(); openExport(); return; }
   if ((e.ctrlKey || e.metaKey) && k === 'a') { e.preventDefault(); selectAll(); return; }
   if (e.ctrlKey || e.metaKey) return;
   if (k === 's') setTool('select');
