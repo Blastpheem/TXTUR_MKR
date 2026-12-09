@@ -100,12 +100,14 @@ const hoverMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasic
 hoverMesh.visible = false;
 hoverMesh.renderOrder = 2;
 model.add(hoverMesh);
-// Selection highlight: translucent fill over selected surfaces + outline.
+// Selection highlight: an outline around the selection. The translucent
+// fill is shown only while a brush stroke is in progress, so it never hides
+// the texture being applied.
 const selMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({
   color: 0x3d8bfd, transparent: true, opacity: 0.3, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
 }));
 selMesh.renderOrder = 1;
-const selLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x5aa2ff }));
+const selLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x6fb3ff }));
 selLines.renderOrder = 3;
 model.add(selMesh, selLines);
 
@@ -518,7 +520,7 @@ function updateSelectionHighlight(fast = false) {
   // Outline = edges used by exactly one selected triangle (skipped while
   // painting; drawn when the stroke ends).
   selLines.visible = tintOn && !fast;
-  selMesh.visible = tintOn;
+  selMesh.visible = tintOn && fast;
   if (fast) return;
   const nv = base.positions.length / 3;
   const cnt = new Map();
@@ -532,9 +534,7 @@ function updateSelectionHighlight(fast = false) {
   const lines = [];
   for (const [k, c] of cnt) if (c === 1) { const a = Math.floor(k / nv); lines.push(a, k - a * nv); }
   selLines.geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(lines), 1));
-  const textured = heightMap && Math.abs(params.height) > 0;
-  selMesh.material.opacity = textured ? 0.12 : 0.3;
-  selMesh.visible = tintOn;
+  selMesh.visible = false;
   selLines.visible = tintOn;
 }
 
@@ -1391,7 +1391,7 @@ function frame() {
 
 let wire = false, tintOn = true;
 $('btnWire').addEventListener('click', (e) => { wire = !wire; material.wireframe = wire; e.target.classList.toggle('active', wire); requestRender(); });
-$('btnTint').addEventListener('click', (e) => { tintOn = !tintOn; selMesh.visible = selLines.visible = tintOn; e.target.classList.toggle('active', tintOn); requestRender(); });
+$('btnTint').addEventListener('click', (e) => { tintOn = !tintOn; selLines.visible = tintOn; selMesh.visible = false; e.target.classList.toggle('active', tintOn); requestRender(); });
 $('btnFrame').addEventListener('click', frame);
 $('btnSelAll').addEventListener('click', selectAll);
 $('btnSelInvert').addEventListener('click', selectInvert);
