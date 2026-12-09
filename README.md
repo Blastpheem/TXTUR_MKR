@@ -21,6 +21,7 @@ texture is applied as real geometry (displacement) that you can export back to S
   - **Analysis**: histogram, range, contrast, detail level, tileable-edge check, detected repeat period and feature size (in px and in mm at the current scale), and a suggested mesh resolution.
   - Processing: channel, black/white point, gamma, smoothing, invert, *Auto levels*.
   - **Mapping**: triplanar, planar, cylindrical or spherical projection; tile size (mm), aspect, rotation, offset.
+  - **Tiling**: row (brick) or column (half-drop) tile offset, tile overlap with feathered blending between neighbouring tiles, random per-tile shift to hide repetition, mirror alternate tiles, presets (Grid, Brick ½, ⅓ + blend, Organic) and a live 3×3 tiling preview with tile borders.
   - **Displacement**: bump height (mm, negative = engrave), mid level, edge falloff distance (mm) and curve, mesh resolution.
 - **Real-time preview**: all sliders update the displaced mesh live.
 - **Watertight output**: the selected area is refined with conforming longest-edge subdivision (no T-junctions or cracks), and vertices on the selection border never move, so the exported STL is as closed as the input.

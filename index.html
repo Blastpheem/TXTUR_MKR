@@ -129,6 +129,25 @@
       </section>
 
       <section>
+        <h2>Tiling</h2>
+        <canvas id="cvTiling" width="240" height="240" title="3 × 3 tiles as they will repeat on the part; dashed lines are tile borders"></canvas>
+        <div class="seg small">
+          <button data-tiledir="rows" title="Shift each row of tiles sideways (brick bond)">Offset rows</button>
+          <button data-tiledir="columns" title="Shift each column of tiles up/down (half-drop)">Offset columns</button>
+        </div>
+        <div class="ctl" data-key="tileOffset" data-min="0" data-max="1" data-step="0.01" data-label="Tile offset (fraction of a tile)"></div>
+        <div class="ctl" data-key="overlap" data-min="0" data-max="0.45" data-step="0.01" data-label="Tile overlap (blended)"></div>
+        <div class="ctl" data-key="jitter" data-min="0" data-max="1" data-step="0.01" data-label="Random tile shift"></div>
+        <label class="check" title="Flip every other tile so neighbouring edges always match"><input type="checkbox" id="mirror" /> Mirror alternate tiles</label>
+        <div class="row">
+          <button class="wide" data-tilepreset="0,0,0" title="Plain grid">Grid</button>
+          <button class="wide" data-tilepreset="0.5,0,0" title="Half offset, like brickwork">Brick ½</button>
+          <button class="wide" data-tilepreset="0.333,0.15,0" title="Third offset with soft overlap">⅓ + blend</button>
+          <button class="wide" data-tilepreset="0,0.25,0.6" title="Overlapping, randomly shifted tiles: hides repetition and seams">Organic</button>
+        </div>
+      </section>
+
+      <section>
         <h2>Displacement</h2>
         <div class="ctl" data-key="height" data-min="-5" data-max="5" data-step="0.01" data-label="Bump height" data-unit="mm"></div>
         <div class="ctl" data-key="midlevel" data-min="0" data-max="1" data-step="0.01" data-label="Mid level"></div>

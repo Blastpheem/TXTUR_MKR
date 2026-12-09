@@ -1,6 +1,6 @@
 // Texture displacement: maps the processed heightmap onto the selected
 // region and moves vertices along their normals.
-import { sample, sampleCubic } from './texture.js';
+import { makeTiler } from './tiling.js';
 
 /** Projection frame for the selected region (computed once per selection). */
 export function projectionFrame(positions, region) {
@@ -124,12 +124,13 @@ export function displace(out, base, region, frame, map, p) {
   const fall = Math.max(0, p.falloff);
   const sharp = p.blendSharpness || 4;
   const cubic = p.cubic !== false;
+  const tile = map ? makeTiler(map, p, cubic) : null;
 
   const tex = (x, y) => {
     // x,y in mm → rotate → tile space.
     const u = (x * cr - y * sr) * su + p.offsetU;
     const v = (x * sr + y * cr) * sv + p.offsetV;
-    return cubic ? sampleCubic(map, u, v) : sample(map, u, v);
+    return tile(u, v);
   };
 
   for (let v = 0; v < nv; v++) {

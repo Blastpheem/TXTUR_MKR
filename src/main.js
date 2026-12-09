@@ -8,6 +8,7 @@ import { triangleAdjacency, triangleCentroids, floodSelect, growShrink } from '.
 import { processHeight, analyze, preset, toRGBA, greyFromPixels, downsampleArea, buildPyramid } from './texture.js';
 import { decode as decodePng } from 'fast-png';
 import { displace, projectionFrame, resolveProjection } from './displace.js';
+import { makeTiler } from './tiling.js';
 import { zipStore } from './zip.js';
 import { buildExport, checkMesh, writeBinarySTL, writeAsciiSTL, estimateSize } from './export.js';
 
@@ -18,7 +19,7 @@ const $ = (id) => document.getElementById(id);
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
   seamless: true, seamBlend: 0.15, black: 0, white: 1, gamma: 1, blur: 0, invert: false, channel: 'luma',
-  projection: 'auto', fitWrap: true, autoRes: true, imgMax: 4096, cubic: true, antiAlias: true, imgPpi: 300, ppiScale: false,
+  projection: 'auto', fitWrap: true, autoRes: true, imgMax: 4096, cubic: true, antiAlias: true, imgPpi: 300, ppiScale: false, tileOffset: 0, offsetDir: 'rows', overlap: 0, jitter: 0, mirror: false,
   selMode: 'surface', creaseAngle: 30, cutoffAngle: 25, brushRadius: 3, brushLimit: false, brushStopEdges: true, selDetail: 0, scale: 10, aspect: 1, rotation: 0, offsetU: 0, offsetV: 0, blendSharpness: 4,
   height: 0.6, midlevel: 0, falloff: 2, falloffCurve: 'smooth', resolution: 0.5,
   lightAz: 40, lightEl: 45, lightInt: 2.6, ambient: 0.55, lightFollow: false, shadows: true, matColor: '#c9ccd1',
@@ -34,7 +35,7 @@ params.v2 = true;
 const saveParams = () => { try { localStorage.setItem('txtur-params', JSON.stringify(params)); } catch { /* storage unavailable */ } };
 
 const HEIGHT_KEYS = new Set(['seamless', 'seamBlend', 'black', 'white', 'gamma', 'blur', 'invert']);
-const DISP_KEYS = new Set(['projection', 'scale', 'aspect', 'rotation', 'offsetU', 'offsetV', 'blendSharpness', 'height', 'midlevel', 'falloff', 'falloffCurve', 'fitWrap']);
+const DISP_KEYS = new Set(['projection', 'scale', 'aspect', 'rotation', 'offsetU', 'offsetV', 'blendSharpness', 'height', 'midlevel', 'falloff', 'falloffCurve', 'fitWrap', 'tileOffset', 'offsetDir', 'overlap', 'jitter', 'mirror']);
 const SEL_KEYS = new Set(['creaseAngle', 'cutoffAngle', 'brushRadius', 'brushLimit', 'brushStopEdges', 'selDetail']);
 const LIGHT_KEYS = new Set(['lightAz', 'lightEl', 'lightInt', 'ambient', 'lightFollow', 'shadows', 'matColor']);
 
@@ -179,7 +180,7 @@ bindSelect('falloffCurve', 'falloffCurve');
 bindSelect('channel', 'channel');
 bindSelect('imgMax', 'imgMax');
 bindSelect('matColor', 'matColor');
-for (const id of ['ppiScale', 'cubic', 'antiAlias', 'invert', 'lightFollow', 'shadows', 'seamless', 'fitWrap', 'autoRes', 'brushLimit', 'brushStopEdges']) {
+for (const id of ['mirror', 'ppiScale', 'cubic', 'antiAlias', 'invert', 'lightFollow', 'shadows', 'seamless', 'fitWrap', 'autoRes', 'brushLimit', 'brushStopEdges']) {
   const el = $(id);
   el.checked = !!params[id];
   el.addEventListener('change', () => { params[id] = el.checked; onParam(id); });
@@ -193,7 +194,7 @@ function onParam(k) {
   if (HEIGHT_KEYS.has(k)) { if (k === 'seamless' || k === 'seamBlend') applyPpiScale(); scheduleHeight(); return; }
   if (DISP_KEYS.has(k)) {
     if (k === 'projection') updateBlendVisibility();
-    scheduleDisplace(); updateStats();
+    scheduleDisplace(); updateStats(); scheduleTilingPreview();
     if (k === 'scale') maybeAutoRebuild();
     return;
   }
@@ -555,6 +556,7 @@ function computeHeight() {
   if (!rawMap) return;
   heightMap = processHeight(rawMap, params);
   pyramid = buildPyramid(heightMap);
+  scheduleTilingPreview();
   const hc = document.createElement('canvas');
   hc.width = heightMap.w; hc.height = heightMap.h;
   hc.getContext('2d').putImageData(new ImageData(toRGBA(heightMap), heightMap.w, heightMap.h), 0, 0);
@@ -613,6 +615,81 @@ function updateStats() {
   dl.innerHTML = rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('');
   updateMeshInfo();
 }
+
+// ---------------------------------------------------------------- tiling preview
+let tilingQueued = false;
+function scheduleTilingPreview() {
+  if (tilingQueued) return;
+  tilingQueued = true;
+  requestAnimationFrame(() => { tilingQueued = false; drawTilingPreview(); });
+}
+/** 3 × 3 tiles rendered with the same tiler the mesh uses, plus tile borders. */
+function drawTilingPreview() {
+  const cv = $('cvTiling');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.fillStyle = '#0d0e10';
+  ctx.fillRect(0, 0, W, H);
+  if (!pyramid) return;
+  let lvl = pyramid.findIndex((m) => m.w <= 160);
+  const m = pyramid[lvl < 0 ? pyramid.length - 1 : lvl];
+  const asp = params.aspect || 1;
+  const f = makeTiler(m, params, false);
+  const img = ctx.createImageData(W, H);
+  const N = 3;
+  for (let y = 0; y < H; y++) {
+    const v = (N * (H - 0.5 - y)) / H / asp;
+    for (let x = 0; x < W; x++) {
+      const g = Math.round(f((N * (x + 0.5)) / W, v) * 255);
+      const o = (y * W + x) * 4;
+      img.data[o] = img.data[o + 1] = img.data[o + 2] = g;
+      img.data[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  // Tile borders.
+  ctx.save();
+  ctx.strokeStyle = 'rgba(61,139,253,.9)';
+  ctx.setLineDash([4, 4]);
+  ctx.lineWidth = 1;
+  const cell = W / N, cellH = (H / N) * asp;
+  const off = params.tileOffset || 0, rows = params.offsetDir !== 'columns';
+  ctx.beginPath();
+  if (rows) {
+    for (let j = 0; j * cellH <= H + cellH; j++) {
+      const yb = H - j * cellH;
+      ctx.moveTo(0, yb); ctx.lineTo(W, yb);
+      for (let i = -2; i <= N + 2; i++) {
+        const xb = (i + ((j * off) % 1)) * cell;
+        ctx.moveTo(xb, yb); ctx.lineTo(xb, yb - cellH);
+      }
+    }
+  } else {
+    for (let i = 0; i <= N; i++) {
+      const xb = i * cell;
+      ctx.moveTo(xb, 0); ctx.lineTo(xb, H);
+      for (let j = -2; j <= N + 2; j++) {
+        const yb = H - (j + ((i * off) % 1)) * cellH;
+        ctx.moveTo(xb, yb); ctx.lineTo(xb + cell, yb);
+      }
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function setTileDir(d) {
+  params.offsetDir = d;
+  document.querySelectorAll('[data-tiledir]').forEach((b) => b.classList.toggle('active', b.dataset.tiledir === d));
+}
+document.querySelectorAll('[data-tiledir]').forEach((b) => b.addEventListener('click', () => { setTileDir(b.dataset.tiledir); onParam('offsetDir'); }));
+document.querySelectorAll('[data-tilepreset]').forEach((b) => b.addEventListener('click', () => {
+  const [off, ov, jit] = b.dataset.tilepreset.split(',').map(Number);
+  ctlInputs.tileOffset(off, false); ctlInputs.overlap(ov, false); ctlInputs.jitter(jit, false);
+  if (off) setTileDir('rows');
+  onParam('tileOffset');
+}));
+setTileDir(params.offsetDir || 'rows');
 
 /** "Size from ppi": tile size = image width in pixels / ppi (inches → mm). */
 function applyPpiScale(fire = true) {

@@ -130,3 +130,21 @@ test('16-bit pixels keep full precision; area downsample and pyramid average cor
   const x = 10, y = 20;
   assert.ok(Math.abs(sampleCubic(big, (x + 0.5) / 64, 1 - (y + 0.5) / 64) - big.data[y * 64 + x]) < 1e-6);
 });
+
+import { makeTiler } from '../src/tiling.js';
+test('tiling: offsets shift rows, overlap blends continuously, mirror is seamless', () => {
+  // Ramp image: value = x (not tileable: jumps from 1 to 0 at tile edges).
+  const w = 64, h = 64, d = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) d[y * w + x] = (x + 0.5) / w;
+  const map = { data: d, w, h };
+  const plain = makeTiler(map, {}, false);
+  const brick = makeTiler(map, { tileOffset: 0.5 }, false);
+  // Row 1 (v in [1,2)) is shifted by half a tile.
+  assert.ok(Math.abs(brick(0.25, 1.5) - plain(0.75, 1.5)) < 1e-6);
+  assert.ok(Math.abs(brick(0.25, 0.5) - plain(0.25, 0.5)) < 1e-6);
+  // Without overlap there is a jump at the tile edge; with overlap it is smooth.
+  const jump = (f) => { let m = 0; for (let u = 0.9; u < 1.1; u += 0.001) m = Math.max(m, Math.abs(f(u + 0.001, 0.5) - f(u, 0.5))); return m; };
+  assert.ok(jump(plain) > 0.05);
+  assert.ok(jump(makeTiler(map, { overlap: 0.2 }, false)) < 0.02);
+  assert.ok(jump(makeTiler(map, { mirror: true }, false)) < 0.02);
+});
