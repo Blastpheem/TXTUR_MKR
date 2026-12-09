@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TXTUR_MKR</title>
-  <meta name="claude:search" content="A 3D surface texturing tool for STL models. Import an STL, select one or more surfaces in a lit 3D viewport with a gumball, load a texture image or pattern, and tune scale, rotation, bump height and edge falloff with live displacement. Export the textured mesh for 3D printing. Similar to displacement or knurling tools in slicers and CAD." />
+  <meta name="claude:search" content="A 3D surface texturing tool for STL models. Import an STL, select one or more surfaces in a lit 3D viewport with a gumball, load a texture image or pattern, or design one in the built-in texture creator (procedural glyph grids, ribs, scales, cells and more, or a prepped seamless image),, and tune scale, rotation, bump height and edge falloff with live displacement. Export the textured mesh for 3D printing. Similar to displacement or knurling tools in slicers and CAD." />
   <link rel="icon" href="./favicon.png" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
@@ -17,6 +17,7 @@
     <div class="group">
       <button id="btnImportStl" class="primary" title="Import STL or STEP (Ctrl+O)">Import STL / STEP</button>
       <button id="btnExportStl" disabled title="Export textured STL (Ctrl+S)">Export STL</button>
+      <button id="btnCreator" title="Make a pattern or prep an image, then use it on the model (C)">Texture creator</button>
       <button id="btnInstall" class="hidden" title="Install as a desktop app from the Claude desktop app"></button>
     </div>
     <div class="group" id="toolGroup">
@@ -55,6 +56,7 @@
   </header>
 
   <main>
+    <div id="creatorHost" hidden></div>
     <aside id="panel">
       <section>
         <h2>Model</h2>
@@ -113,6 +115,7 @@
         <h2>Texture</h2>
         <div class="row">
           <button id="btnImportImg" class="primary wide">Import image…</button>
+          <button id="btnCreateTex" class="wide" title="Open the texture creator: generate a pattern or prep an image, then send it here">Create texture…</button>
         </div>
         <div class="row presets">
           <span class="label">Presets</span>

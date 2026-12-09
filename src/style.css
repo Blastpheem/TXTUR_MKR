@@ -38,7 +38,8 @@ button.primary:hover:not(:disabled) { background: var(--accent); }
 button.active { background: #24426e; border-color: var(--accent); color: white; }
 button.wide { flex: 1; }
 
-main { flex: 1; display: flex; min-height: 0; }
+main { flex: 1; display: flex; min-height: 0; position: relative; }
+#btnCreator.active { background: #24426e; border-color: var(--accent); color: white; }
 #panel {
   width: 310px; flex: none; overflow-y: auto; background: var(--panel);
   border-right: 1px solid var(--line); padding: 4px 12px 24px;
