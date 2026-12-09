@@ -6,6 +6,9 @@
   <title>TXTUR_MKR</title>
   <meta name="claude:search" content="A 3D surface texturing tool for STL models. Import an STL, select one or more surfaces in a lit 3D viewport with a gumball, load a texture image or pattern, and tune scale, rotation, bump height and edge falloff with live displacement. Export the textured mesh for 3D printing. Similar to displacement or knurling tools in slicers and CAD." />
   <link rel="icon" href="./favicon.png" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  <meta name="theme-color" content="#1d2026" />
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
@@ -39,6 +42,8 @@
     </div>
     <div class="spacer"></div>
     <div class="hint">Click to select · Shift+click to add · Alt+click (or Alt+paint) to remove</div>
+    <button id="btnPwaInstall" class="primary install hidden" title="Install TXTUR_MKR as an app (taskbar, dock, Chrome apps)">Install app</button>
+    <a id="lnkPwa" class="btnlink install hidden" target="_blank" rel="noopener" title="Open the installable version of TXTUR_MKR in Chrome">Get the app</a>
   </header>
 
   <main>

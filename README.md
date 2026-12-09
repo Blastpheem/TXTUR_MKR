@@ -27,6 +27,12 @@ texture is applied as real geometry (displacement) that you can export back to S
 - **Watertight output**: the selected area is refined with conforming longest-edge subdivision (no T-junctions or cracks), and vertices on the selection border never move, so the exported STL is as closed as the input.
 - **Export tool** (`Ctrl+S`): file name, binary or ASCII STL, units (mm / cm / in / m), whole part or textured area only, apply the gumball transform, place on the build plate, and (in the web version) a settings .json alongside. A mesh check shows final size, triangle count, file size, watertightness (and whether the imported STL already had open edges) and degenerate triangles before saving. In the web version the STL is delivered inside a .zip.
 
+## Install as a Chrome / Edge app (no setup)
+
+Open **https://blastpheem.github.io/TXTUR_MKR/** in Chrome or Edge and click **Install app** in the top-right corner of the app (or the install icon in the address bar). TXTUR_MKR then opens in its own window and can be pinned to the taskbar / dock and found in `chrome://apps`. It works offline after the first visit, updates itself when a new version is pushed, and can open `.stl` files from the desktop.
+
+The site is deployed automatically by `.github/workflows/pages.yml` on every push to `main` (one-time setup: repository **Settings → Pages → Source: GitHub Actions**).
+
 ## Install and run
 
 Requires [Node.js](https://nodejs.org) 18 or newer and Git.

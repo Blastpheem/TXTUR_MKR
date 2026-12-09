@@ -1184,6 +1184,44 @@ window.addEventListener('keydown', (e) => {
   }
 }
 
+// ---------------------------------------------------------------- installable web app (PWA)
+// Hosted copy that Chrome/Edge can install to the taskbar, dock or Chrome apps.
+const PWA_URL = 'https://blastpheem.github.io/TXTUR_MKR/';
+{
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const canSW = 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost') && !host;
+  if (canSW) navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('Service worker not registered', e));
+  let deferred = null;
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferred = e;
+    if (!standalone) $('btnPwaInstall').classList.remove('hidden');
+  });
+  $('btnPwaInstall').addEventListener('click', async () => {
+    if (!deferred) return;
+    deferred.prompt();
+    const choice = await deferred.userChoice.catch(() => null);
+    deferred = null;
+    if (choice && choice.outcome === 'accepted') $('btnPwaInstall').classList.add('hidden');
+  });
+  window.addEventListener('appinstalled', () => { $('btnPwaInstall').classList.add('hidden'); setStatus('TXTUR_MKR installed. Launch it from your taskbar, dock or chrome://apps.'); });
+  // Inside the Claude viewer or the desktop build, point to the installable copy.
+  if ((host || location.protocol === 'file:') && !standalone) {
+    const a = $('lnkPwa');
+    a.href = PWA_URL;
+    a.classList.remove('hidden');
+  }
+  // Opening .stl files from the OS once installed (file_handlers).
+  if ('launchQueue' in window) {
+    window.launchQueue.setConsumer(async (params) => {
+      for (const h of params.files || []) {
+        const f = await h.getFile();
+        if (/\.stl$/i.test(f.name)) await loadSTL(await f.arrayBuffer(), f.name);
+      }
+    });
+  }
+}
+
 // Exposed for automated testing.
 window.__txtur = { mesh: { subdivide }, get base() { return base; }, loadSTL, setPreset, selectAll, params, get work() { return work; }, get selected() { return selCount(); }, select: (ids) => { const set = new Set(ids); for (let t = 0; t < sel.length; t++) sel[t] = set.has(base.surfaceOf[t]) ? 1 : 0; updateSelectionHighlight(); return rebuildNow(); }, setSelMode, exportSTL };
 
