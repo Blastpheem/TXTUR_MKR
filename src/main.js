@@ -10,6 +10,7 @@ import { decode as decodePng } from 'fast-png';
 import { displace, projectionFrame, resolveProjection } from './displace.js';
 import { makeTiler } from './tiling.js';
 import { zipStore } from './zip.js';
+import { readStep } from './step.js';
 import { buildExport, checkMesh, writeBinarySTL, writeAsciiSTL, estimateSize } from './export.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
@@ -18,6 +19,7 @@ const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
+  stepLinear: 0.01, stepAngular: 5, useCadFaces: true,
   seamless: false, seamBlend: 0.15, cropL: 0, cropR: 0, cropT: 0, cropB: 0, black: 0, white: 1, gamma: 1, blur: 0, invert: false, channel: 'luma',
   projection: 'auto', fitWrap: true, autoRes: true, imgMax: 4096, cubic: true, antiAlias: true, imgPpi: 300, ppiScale: false, tileOffset: 0, offsetDir: 'rows', overlap: 0, jitter: 0, mirror: false,
   selMode: 'surface', creaseAngle: 30, cutoffAngle: 25, brushRadius: 3, brushLimit: false, brushStopEdges: true, selDetail: 0, scale: 10, aspect: 1, rotation: 0, offsetU: 0, offsetV: 0, blendSharpness: 4,
@@ -184,7 +186,7 @@ bindSelect('falloffCurve', 'falloffCurve');
 bindSelect('channel', 'channel');
 bindSelect('imgMax', 'imgMax');
 bindSelect('matColor', 'matColor');
-for (const id of ['mirror', 'ppiScale', 'cubic', 'antiAlias', 'invert', 'lightFollow', 'shadows', 'seamless', 'fitWrap', 'autoRes', 'brushLimit', 'brushStopEdges']) {
+for (const id of ['useCadFaces', 'mirror', 'ppiScale', 'cubic', 'antiAlias', 'invert', 'lightFollow', 'shadows', 'seamless', 'fitWrap', 'autoRes', 'brushLimit', 'brushStopEdges']) {
   const el = $(id);
   el.checked = !!params[id];
   el.addEventListener('change', () => { params[id] = el.checked; onParam(id); });
@@ -205,6 +207,8 @@ function onParam(k) {
   if (k === 'resolution') { if (params.autoRes) { params.autoRes = false; $('autoRes').checked = false; saveParams(); } scheduleRebuild(); updateStats(); return; }
   if (k === 'autoRes') { scheduleRebuild(); return; }
   if (LIGHT_KEYS.has(k)) { updateLight(); return; }
+  if (k === 'useCadFaces') { redetect(); return; }
+  if (k === 'stepLinear' || k === 'stepAngular') { $('btnRemesh').classList.add('attention'); return; }
   if (k === 'creaseAngle') { clearTimeout(detectTimer); detectTimer = setTimeout(redetect, 300); return; }
   if (k === 'selDetail') { clearTimeout(detectTimer); detectTimer = setTimeout(() => base && prepareBase(base.welded, base.name), 400); return; }
   if (k === 'brushRadius') { updateBrushCursor(); return; }
@@ -265,10 +269,47 @@ function busy(text, fn) {
 // ---------------------------------------------------------------- STL import
 const stlLoader = new STLLoader();
 function loadSTL(buffer, name) {
+  stepSource = null;
+  updateModelInfo();
   return busy('Loading STL…', () => {
     const geo = stlLoader.parse(buffer);
     const soup = geo.getAttribute('position').array;
     geo.dispose();
+    return soup;
+  }).then((soup) => loadModel(soup, name, null));
+}
+
+// The last STEP file, kept so it can be re-tessellated at another quality.
+let stepSource = null;   // { bytes, name, faces, solids }
+async function loadSTEP(buffer, name) {
+  const bytes = new Uint8Array(buffer);
+  stepSource = { bytes, name };
+  return tessellateStep();
+}
+async function tessellateStep() {
+  if (!stepSource) return;
+  $('btnRemesh').classList.remove('attention');
+  try {
+    const r = await busy('Reading STEP (first time loads the CAD kernel)…', () => readStep(stepSource.bytes.slice(), { linear: params.stepLinear, angular: params.stepAngular }));
+    stepSource.faces = r.faces;
+    stepSource.solids = r.solids;
+    stepSource.tris = r.soup.length / 9;
+    updateModelInfo();
+    return loadModel(r.soup, stepSource.name, r.faceOf);
+  } catch (e) {
+    setStatus('STEP import failed: ' + (e && e.message ? e.message : e));
+  }
+}
+function updateModelInfo() {
+  document.querySelectorAll('[data-steponly]').forEach((el) => { el.style.display = stepSource ? '' : 'none'; });
+  $('modelInfo').textContent = stepSource && stepSource.faces != null
+    ? `${stepSource.name} · STEP · ${stepSource.solids} bod${stepSource.solids === 1 ? 'y' : 'ies'} · ${stepSource.faces} CAD faces · ${stepSource.tris.toLocaleString()} triangles`
+    : base ? `${base.name} · STL · ${(base.welded.indices.length / 3).toLocaleString()} triangles` : 'No model loaded';
+}
+
+/** Common path for STL and STEP: centre, weld, refine, detect surfaces. */
+function loadModel(soup, name, faceOfSoup) {
+  return busy('Preparing model…', () => {
     // Center on XY, sit on Z=0.
     const box = new THREE.Box3().setFromArray(soup);
     const ctr = box.getCenter(new THREE.Vector3());
@@ -279,6 +320,7 @@ function loadSTL(buffer, name) {
     const diag = box.getSize(new THREE.Vector3()).length();
     const welded = weld(shifted, Math.max(1e-6, diag * 1e-6));
     welded.diag = diag;
+    welded.cadFace = faceOfSoup ? Int32Array.from(welded.triOrig, (t) => faceOfSoup[t]) : null;
     model.position.set(0, 0, 0); model.rotation.set(0, 0, 0); model.scale.set(1, 1, 1);
     params.selDetail = 0; // automatic for each new model
     sel = null;
@@ -294,6 +336,7 @@ function loadSTL(buffer, name) {
 
     $('empty').classList.add('hidden');
     $('btnExportStl').disabled = false;
+    updateModelInfo();
   }).then(() => rebuildNow()).then(() => { frame(); setTool(tool); });
 }
 
@@ -312,10 +355,11 @@ function buildBase(welded, name) {
   const nt0 = welded.indices.length / 3;
   let detail = params.selDetail > 0 ? params.selDetail : diag / 150;
   const all = new Uint8Array(nt0).fill(1);
-  const zero = new Int32Array(nt0);
-  const r = subdivide(welded.positions, welded.indices, all, zero, detail, Math.max(600_000, nt0));
+  // CAD face ids (STEP) ride along through the refinement.
+  const faceIds = welded.cadFace || new Int32Array(nt0);
+  const r = subdivide(welded.positions, welded.indices, all, faceIds, detail, Math.max(600_000, nt0));
   if (!(params.selDetail > 0)) ctlInputs.selDetail(+detail.toFixed(3), false);
-  base = { positions: r.positions, indices: r.indices, welded, name, radius: Math.max(1, diag / 2) };
+  base = { positions: r.positions, indices: r.indices, welded, name, radius: Math.max(1, diag / 2), cadFace: welded.cadFace ? r.triSurf : null };
   base.inputCheck = checkMesh(welded.indices, Array.from({ length: nt0 }, (_, i) => i), welded.positions);
   const fn = faceNormals(base.positions, base.indices);
   base.normals = fn.normals;
@@ -352,7 +396,18 @@ function redetect() {
 }
 
 function detect() {
-  const { surfaceOf, count } = detectSurfaces(base.positions, base.indices, params.creaseAngle || 30);
+  let surfaceOf, count;
+  if (base.cadFace && params.useCadFaces) {
+    // STEP: every B-rep face is a surface (compact the ids to 0..n-1).
+    const map = new Map();
+    surfaceOf = new Int32Array(base.cadFace.length);
+    for (let t = 0; t < surfaceOf.length; t++) {
+      let id = map.get(base.cadFace[t]);
+      if (id === undefined) { id = map.size; map.set(base.cadFace[t], id); }
+      surfaceOf[t] = id;
+    }
+    count = map.size;
+  } else ({ surfaceOf, count } = detectSurfaces(base.positions, base.indices, params.creaseAngle || 30));
   base.surfaceOf = surfaceOf;
   base.count = count;
   // Triangles grouped by surface (counting sort) for hover highlighting.
@@ -1067,7 +1122,21 @@ function openImage(file) {
 
 // ---------------------------------------------------------------- files
 $('btnImportStl').addEventListener('click', () => $('fileStl').click());
-$('fileStl').addEventListener('change', async (e) => { const f = e.target.files[0]; if (f) loadSTL(await f.arrayBuffer(), f.name); e.target.value = ''; });
+$('fileStl').addEventListener('change', async (e) => { const f = e.target.files[0]; if (f) openModel(f); e.target.value = ''; });
+$('btnRemesh').addEventListener('click', () => tessellateStep());
+async function openModel(f) {
+  if (/\.(step|stp)$/i.test(f.name)) {
+    if (host) {
+      // The Claude viewer cannot load the CAD kernel (WebAssembly); the
+      // installable app at PWA_URL can.
+      setStatus('STEP import needs the CAD kernel, which this viewer cannot load. Use “Get the app” (top right) for STEP files, or import an STL here.');
+      $('lnkPwa').classList.add('attention');
+      return;
+    }
+    return loadSTEP(await f.arrayBuffer(), f.name);
+  }
+  return loadSTL(await f.arrayBuffer(), f.name);
+}
 $('btnExportStl').addEventListener('click', openExport);
 
 // When hosted as a Claude artifact, saving goes through the `downloads`
@@ -1097,7 +1166,7 @@ let exCheckTimer = 0;
 function openExport() {
   if (!work || !workMesh) return;
   if (!$('exName').value || $('exName').dataset.model !== base.name) {
-    $('exName').value = (base.name || 'model').replace(/\.stl$/i, '') + '_textured';
+    $('exName').value = (base.name || 'model').replace(/\.(stl|step|stp)$/i, '') + '_textured';
     $('exName').dataset.model = base.name;
   }
   $('exSettingsRow').style.display = downloads ? '' : 'none';
@@ -1180,7 +1249,7 @@ window.addEventListener('drop', async (e) => {
   e.preventDefault();
   $('drop').classList.add('hidden');
   for (const f of e.dataTransfer.files) {
-    if (/\.stl$/i.test(f.name)) await loadSTL(await f.arrayBuffer(), f.name);
+    if (/\.(stl|step|stp)$/i.test(f.name)) await openModel(f);
     else if (f.type.startsWith('image/')) openImage(f);
   }
 });
@@ -1268,7 +1337,7 @@ const PWA_URL = 'https://blastpheem.github.io/TXTUR_MKR/';
     window.launchQueue.setConsumer(async (params) => {
       for (const h of params.files || []) {
         const f = await h.getFile();
-        if (/\.stl$/i.test(f.name)) await loadSTL(await f.arrayBuffer(), f.name);
+        if (/\.(stl|step|stp)$/i.test(f.name)) await openModel(f);
       }
     });
   }
@@ -1281,3 +1350,4 @@ updateLight();
 updateStats();
 setTool('select');
 setSelMode(params.selMode || 'surface');
+updateModelInfo();

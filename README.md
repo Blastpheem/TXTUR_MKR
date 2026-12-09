@@ -7,6 +7,7 @@ texture is applied as real geometry (displacement) that you can export back to S
 ## Features
 
 - **STL import** (binary or ASCII), drag & drop or `Ctrl+O`. Models are centred on the build plate.
+- **STEP import** (`.step` / `.stp`): meshed in the browser from the true CAD surfaces by OpenCascade ([occt-import-js](https://github.com/kovacsv/occt-import-js), LGPL-2.1, loaded only when a STEP file is opened; licences in `public/licenses/`). The Model panel sets the surface tolerance (mm) and angle tolerance (°) and can re-mesh the file finer at any time. With *Surfaces = CAD faces* each B-rep face is one selectable surface.
 - **Viewport** with orbit camera, directional key light (azimuth / elevation / intensity, optional "follow camera"), ambient light, shadows and a grid.
 - **Gumball** (move `W`, rotate `E`, scale `R`) to place the model. Export applies the transform.
 - **Selection tools** (left panel, keys `1` `2` `3`):

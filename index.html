@@ -15,7 +15,7 @@
   <header id="toolbar">
     <div class="brand">TXTUR<span>_</span>MKR</div>
     <div class="group">
-      <button id="btnImportStl" class="primary" title="Import STL (Ctrl+O)">Import STL</button>
+      <button id="btnImportStl" class="primary" title="Import STL or STEP (Ctrl+O)">Import STL / STEP</button>
       <button id="btnExportStl" disabled title="Export textured STL (Ctrl+S)">Export STL</button>
       <button id="btnInstall" class="hidden" title="Install as a desktop app from the Claude desktop app"></button>
     </div>
@@ -48,6 +48,15 @@
 
   <main>
     <aside id="panel">
+      <section>
+        <h2>Model</h2>
+        <div id="modelInfo" class="muted">No model loaded</div>
+        <p class="muted" data-steponly style="display:none">STEP files are meshed from the true CAD surfaces. Smaller tolerances give a finer, more accurate mesh.</p>
+        <div class="ctl" data-key="stepLinear" data-min="0.001" data-max="1" data-step="0.001" data-label="Surface tolerance" data-unit="mm" data-log="1" data-steponly></div>
+        <div class="ctl" data-key="stepAngular" data-min="0.5" data-max="30" data-step="0.5" data-label="Angle tolerance" data-unit="°" data-log="1" data-steponly></div>
+        <label class="check" data-steponly style="display:none" title="Each face of the CAD model becomes one selectable surface"><input type="checkbox" id="useCadFaces" /> Surfaces = CAD faces</label>
+        <div class="row" data-steponly style="display:none"><button id="btnRemesh" class="wide" title="Re-mesh the STEP file with the tolerances above">Re-mesh STEP</button></div>
+      </section>
       <section>
         <h2>Selection</h2>
         <div class="seg">
@@ -232,7 +241,7 @@
     </form>
   </div>
 
-  <input type="file" id="fileStl" accept=".stl" hidden />
+  <input type="file" id="fileStl" accept=".stl,.step,.stp" hidden />
   <input type="file" id="fileImg" accept="image/*" hidden />
   <script type="module" src="/src/main.js"></script>
 </body>

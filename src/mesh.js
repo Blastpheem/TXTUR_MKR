@@ -23,11 +23,13 @@ export function weld(soup, tolerance = 1e-4) {
   }
   // Drop degenerate triangles (two corners welded together).
   const tris = [];
+  const orig = [];
   for (let t = 0; t < n / 3; t++) {
     const a = idx[t * 3], b = idx[t * 3 + 1], c = idx[t * 3 + 2];
-    if (a !== b && b !== c && c !== a) tris.push(a, b, c);
+    if (a !== b && b !== c && c !== a) { tris.push(a, b, c); orig.push(t); }
   }
-  return { positions: new Float64Array(pos), indices: new Uint32Array(tris) };
+  // triOrig: index of each kept triangle in the input soup.
+  return { positions: new Float64Array(pos), indices: new Uint32Array(tris), triOrig: Uint32Array.from(orig) };
 }
 
 export function faceNormals(positions, indices) {
