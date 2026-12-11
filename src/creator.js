@@ -28,6 +28,10 @@ const MARKUP = `
    <div class="vbar"><div class="seg" id="viewseg"><button data-v="0">Single tile</button><button data-v="1">2 × 2 tiled</button></div><span id="stat">Rendering…</span></div>
   </div>
   <div class="presets" id="presets" aria-label="Presets"></div>
+  <div class="mine" id="mine">
+   <div class="minehead"><strong>My patterns</strong><input type="text" id="mname" maxlength="60" placeholder="Name this pattern" aria-label="Pattern name"><button class="btn" id="msave" title="Save the current generator settings so you can come back to them (Ctrl+S)">Save pattern</button></div>
+   <div class="presets" id="mlist" aria-label="My patterns"></div>
+  </div>
  </div>
  <aside class="rack">
  <div class="use"><div class="ctl wide"><label for="useRes">Send at</label><select id="useRes"><option value="512">512 px</option><option value="1024">1024 px</option><option value="2048">2048 px</option><option value="4096">4096 px</option></select></div>
@@ -90,6 +94,7 @@ const PRESETS = [
 const PAL = [['#f4f2ee', '#1b1b1a'], ['#ffffff', '#1d9be0'], ['#f2e500', '#121212'], ['#1b1b1c', '#f0c419'], ['#f6f6f4', '#0f2a5c'], ['#cbb595', '#cbb595'], ['#e4e4e2', '#e4e4e2'], ['#b9bcc0', '#b9bcc0'], ['#ecebe7', '#3a352f'], ['#d6c3ae', '#7b4a2e']];
 const KEY = 'txtur-graphic-lab-v1';
 const PKEY = 'txtur-graphic-lab-prep-v1';
+const MKEY = 'txtur-graphic-lab-mine-v1'; // saved patterns: [{ id, name, st, thumb, t }]
 
 /* ---------- noise ---------- */
 function hash2(i, j, s) { let h = (Math.imul(i, 374761393) + Math.imul(j, 668265263) + Math.imul(s, 982451653)) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16; return (h >>> 0) / 4294967296; }
@@ -441,6 +446,7 @@ function build(hostEl, opts) {
     if (hostEl.hidden) return;
     const inField = /INPUT|TEXTAREA|SELECT/.test((e.composedPath()[0] || e.target).tagName || '');
     if (e.key === 'Escape' && !inField) { if (!$('#ov').hidden) $('#ov').hidden = true; else if (opts.close) opts.close(); return; }
+    if (MODE === 'gen' && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 's') { e.preventDefault(); saveMine(); return; }
     if (MODE === 'gen' && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !/TEXTAREA/.test((e.composedPath()[0] || e.target).tagName || '')) { e.preventDefault(); undo(); }
   });
   $('#rand').onclick = () => {
@@ -462,6 +468,69 @@ function build(hostEl, opts) {
     pr.querySelectorAll('canvas').forEach((cv, i) => { st = { ...DEF, ...PRESETS[i][1] }; prepare(); const res = 72, D = new Float32Array(res * res), E = needE() ? new Float32Array(res * res) : null; rows(res, 0, res, D, E); cv.getContext('2d').putImageData(shade({ D, E, res, k: P.k }, 'image'), 0, 0); });
     st = keep; P = keepP;
   }
+
+  /* ---------- my patterns ---------- */
+  // Generator settings the user saved, with a small rendered thumbnail.
+  // They are kept in this browser (localStorage); Copy settings / Load
+  // settings still move a single pattern between browsers.
+  const ml = $('#mlist');
+  const loadMine = () => { try { const a = JSON.parse(localStorage.getItem(MKEY) || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
+  const storeMine = (a) => { try { localStorage.setItem(MKEY, JSON.stringify(a)); return true; } catch { toast('Could not save: browser storage is full or unavailable'); return false; } };
+  let mine = loadMine();
+  function thumbOf(s) {
+    const keep = st, keepP = P;
+    st = { ...DEF, ...s }; prepare();
+    const res = 72, D = new Float32Array(res * res), E = needE() ? new Float32Array(res * res) : null; rows(res, 0, res, D, E);
+    const c = document.createElement('canvas'); c.width = c.height = res;
+    c.getContext('2d').putImageData(shade({ D, E, res, k: P.k }, 'image'), 0, 0);
+    st = keep; P = keepP;
+    return c.toDataURL('image/png');
+  }
+  const esc = (t) => String(t).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+  function drawMine(cur) {
+    if (!mine.length) { ml.innerHTML = '<p class="mempty">Patterns you save appear here. Click one to bring it back.</p>'; return; }
+    ml.innerHTML = mine.map((m) => `<button data-id="${m.id}" class="${m.id === cur ? 'cur' : ''}" title="${esc(m.name)}: click to use, double-click the name to rename"><img src="${m.thumb}" alt=""><span class="mn">${esc(m.name)}</span><i class="mx" data-del="${m.id}" title="Delete">✕</i></button>`).join('');
+  }
+  function saveMine() {
+    clearTimeout(hT); save();
+    let name = $('#mname').value.trim();
+    if (!name) { let i = mine.length + 1; name = `Pattern ${i}`; while (mine.some((m) => m.name === name)) name = `Pattern ${++i}`; }
+    const keepSt = { ...st };
+    const rec = { id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name, st: keepSt, thumb: thumbOf(keepSt), t: Date.now() };
+    const i = mine.findIndex((m) => m.name === name);
+    const next = i >= 0 ? mine.map((m, j) => (j === i ? { ...rec, id: m.id } : m)) : [rec, ...mine];
+    if (!storeMine(next)) return;
+    mine = next; $('#mname').value = '';
+    drawMine(i >= 0 ? mine[i].id : rec.id);
+    toast(i >= 0 ? `Updated "${name}"` : `Saved "${name}"`);
+  }
+  $('#msave').onclick = saveMine;
+  drawMine();
+  $('#mname').addEventListener('keydown', (e) => { if (e.key === 'Enter') saveMine(); e.stopPropagation(); });
+  ml.addEventListener('click', (e) => {
+    const del = e.target.closest('[data-del]');
+    if (del) {
+      e.stopPropagation();
+      if (!del.classList.contains('arm')) { del.classList.add('arm'); del.textContent = 'Delete?'; setTimeout(() => { if (del.isConnected) { del.classList.remove('arm'); del.textContent = '✕'; } }, 3000); return; }
+      const m = mine.find((x) => x.id === del.dataset.del); const next = mine.filter((x) => x.id !== del.dataset.del);
+      if (storeMine(next)) { mine = next; drawMine(); toast(`Deleted "${m ? m.name : 'pattern'}"`); }
+      return;
+    }
+    if (e.target.closest('input')) return;
+    const b = e.target.closest('button[data-id]'); if (!b) return;
+    const m = mine.find((x) => x.id === b.dataset.id); if (!m) return;
+    apply({ ...DEF, ...m.st, out: st.out, tiled: st.tiled, useRes: st.useRes });
+    drawMine(m.id); toast(`Using "${m.name}"`);
+  });
+  ml.addEventListener('dblclick', (e) => {
+    const sp = e.target.closest('.mn'); if (!sp) return;
+    const b = sp.closest('button[data-id]'); const m = mine.find((x) => x.id === b.dataset.id); if (!m) return;
+    const inp = document.createElement('input'); inp.value = m.name; inp.maxLength = 60; sp.replaceWith(inp); inp.focus(); inp.select();
+    let done = false;
+    const fin = (ok) => { if (done) return; done = true; const v = inp.value.trim(); if (ok && v) { m.name = v; storeMine(mine); } drawMine(m.id); };
+    inp.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') fin(true); if (ev.key === 'Escape') fin(false); });
+    inp.addEventListener('blur', () => fin(true));
+  });
 
   /* ---------- use on model ---------- */
   let busy = false;
