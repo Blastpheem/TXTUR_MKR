@@ -36,6 +36,7 @@ texture is applied as real geometry (displacement) that you can export back to S
 - **Real-time preview**: all sliders update the displaced mesh live.
 - **Watertight output**: the selected area is refined with conforming longest-edge subdivision (no T-junctions or cracks), and vertices on the selection border never move, so the exported STL is as closed as the input.
 - **Export tool** (`Ctrl+S`): file name, binary or ASCII STL, units (mm / cm / in / m), whole part or textured area only, apply the gumball transform, place on the build plate, and (in the web version) a settings .json alongside. A mesh check shows final size, triangle count, file size, watertightness (and whether the imported STL already had open edges) and degenerate triangles before saving. In the web version the STL is delivered inside a .zip.
+- **My patterns** (Texture panel): name and *Save* the current texture. It keeps the height map and every height-map, tiling, mapping, displacement and falloff setting. Click a saved pattern to apply it to the current selection. Hover a pattern to rename it, export it as a `.txtur-pattern.zip` (to back up or share), or delete it (click twice). *Import…* adds an exported pattern. Patterns are stored in this browser (IndexedDB); height maps are kept at up to 2048 px, 16-bit.
 - **View**: *Persp/Ortho* switches between perspective and orthographic projection (O); *Views* snaps to Top (T), Bottom, Front, Back, Left, Right or Isometric. Every selection tool works in both projections.
 
 ## Install as a Chrome / Edge app (no setup)

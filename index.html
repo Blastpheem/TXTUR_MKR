@@ -126,6 +126,11 @@
           <button data-preset="stripes">Ribs</button>
           <button data-preset="dots">Dots</button>
         </div>
+        <div class="patlib">
+          <div class="patlib-head"><span class="label">My patterns</span><button id="btnPatImport" class="mini" title="Import a pattern .zip exported from TXTUR_MKR">Import…</button></div>
+          <div class="row"><input id="patName" type="text" maxlength="80" placeholder="Name this pattern" /><button id="btnPatSave" title="Save the current texture and all its height map, tiling, mapping and displacement settings">Save</button></div>
+          <div id="patList" class="patlist"><p class="muted">Patterns you save appear here. Click one to apply it.</p></div>
+        </div>
         <div class="previews">
           <figure><canvas id="cvSource" width="128" height="128"></canvas><figcaption>Source</figcaption></figure>
           <figure><canvas id="cvHeight" width="128" height="128"></canvas><figcaption>Height map</figcaption></figure>
@@ -279,6 +284,7 @@
 
   <input type="file" id="fileStl" accept=".stl,.step,.stp" hidden />
   <input type="file" id="fileImg" accept="image/*" hidden />
+  <input type="file" id="filePat" accept=".zip,application/zip" hidden />
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

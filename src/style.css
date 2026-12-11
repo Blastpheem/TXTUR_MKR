@@ -162,3 +162,20 @@ button.attention { border-color: #ffd166 !important; box-shadow: 0 0 0 2px rgba(
 .polybox .row button { flex: 1; }
 .polybox .row button:disabled { opacity: .45; cursor: default; }
 #viewSel { width: auto; min-width: 74px; padding: 3px 4px; margin-left: 2px; cursor: pointer; }
+
+.patlib { margin: 8px 0 6px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: rgba(0,0,0,.12); }
+.patlib-head { display: flex; align-items: center; justify-content: space-between; }
+.patlib .row input[type=text] { flex: 1; min-width: 0; background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; font: inherit; }
+button.mini { padding: 2px 7px; font-size: 11px; }
+.patlist { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; max-height: 260px; overflow-y: auto; }
+.patlist > p { grid-column: 1 / -1; margin: 2px 0; }
+.pat { position: relative; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; cursor: pointer; background: #111; }
+.pat:hover { border-color: #6fb3ff; }
+.pat.current { border-color: #3d8bfd; box-shadow: 0 0 0 1px #3d8bfd inset; }
+.pat img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; image-rendering: auto; }
+.pat .nm { font-size: 11px; padding: 2px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--panel2); }
+.pat .nm input { width: 100%; font: inherit; font-size: 11px; background: #111; color: var(--text); border: 1px solid #6fb3ff; padding: 0 2px; }
+.pat .acts { position: absolute; top: 2px; right: 2px; display: none; gap: 2px; }
+.pat:hover .acts, .pat.confirm .acts { display: flex; }
+.pat .acts button { padding: 0 5px; font-size: 11px; line-height: 17px; background: rgba(20,22,26,.85); }
+.pat .acts button.danger { background: #b33b3b; color: #fff; }

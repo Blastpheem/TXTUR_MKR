@@ -11,6 +11,7 @@ import { decode as decodePng } from 'fast-png';
 import { displace, projectionFrame, resolveProjection } from './displace.js';
 import { makeTiler } from './tiling.js';
 import { zipStore } from './zip.js';
+import { PATTERN_KEYS, listPatterns, getPattern, putPattern, deletePattern, packMap, unpackMap, patternZip, patternFromZip } from './patterns.js';
 import { readStep } from './step.js';
 import { createCreator } from './creator.js';
 import { buildExport, checkMesh, writeBinarySTL, writeAsciiSTL, estimateSize } from './export.js';
@@ -1825,3 +1826,198 @@ updateStats();
 setTool('select');
 setSelMode(params.selMode || 'surface');
 updateModelInfo();
+
+// ---------------------------------------------------------------- my patterns
+// Save the current texture (its height map plus every height-map, tiling,
+// mapping and displacement setting) to the browser, and bring it back later.
+{
+  let current = null; // id of the pattern last applied or saved
+  const status = (t) => { setStatus(t); setTimeout(() => setStatus(), 3000); };
+  const fail = (what) => (e) => status(`${what}: ${(e && e.message) || e}`);
+  const safeName = (n) => n.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'pattern';
+
+  function snapshot() {
+    const s = {};
+    for (const k of PATTERN_KEYS) s[k] = params[k];
+    return s;
+  }
+  function applySettings(st) {
+    const rebuild = ['falloffPos', 'falloffStop'].some((k) => k in st && st[k] !== params[k]);
+    for (const k of PATTERN_KEYS) {
+      if (!(k in st)) continue;
+      const v = st[k];
+      params[k] = v;
+      if (ctlInputs[k]) { ctlInputs[k](v, false); continue; }
+      const el = $(k);
+      if (el && el.type === 'checkbox') el.checked = !!v;
+      else if (el && el.tagName === 'SELECT') el.value = v;
+    }
+    setTileDir(params.offsetDir || 'rows');
+    setFalloffPos(params.falloffPos || 'inside');
+    updateBlendVisibility();
+    saveParams();
+    return rebuild;
+  }
+  function canvasUrl(src, max) {
+    if (!src || !src.width) return null;
+    const s = Math.min(1, max / Math.max(src.width, src.height));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(src.width * s)); c.height = Math.max(1, Math.round(src.height * s));
+    c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+    return c.toDataURL('image/png');
+  }
+  const loadImg = (url) => new Promise((res) => {
+    if (!url) { res(null); return; }
+    const im = new Image();
+    im.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = im.naturalWidth; c.height = im.naturalHeight;
+      c.getContext('2d').drawImage(im, 0, 0);
+      res(c);
+    };
+    im.onerror = () => res(null);
+    im.src = url;
+  });
+
+  async function save() {
+    if (!rawMap) { status('Pick a preset or import an image first, then save it as a pattern'); return; }
+    const list = await listPatterns().catch(fail('Could not open pattern storage'));
+    if (!list) return;
+    let name = $('patName').value.trim();
+    if (!name) {
+      const stem = (texLabel || 'Pattern').replace(/\.[a-z0-9]+$/i, '');
+      let i = 1; name = stem;
+      while (list.some((p) => p.name === name)) name = `${stem} ${++i}`;
+    }
+    const same = list.find((p) => p.name === name);
+    const now = Date.now();
+    try { drawTilingPreview(); } catch { /* preview only */ }
+    const rec = {
+      id: same ? same.id : 'p' + now.toString(36) + Math.random().toString(36).slice(2, 6),
+      name, label: texLabel || '', settings: snapshot(),
+      map: packMap(downsampleArea(rawMap, 2048)),
+      preview: canvasUrl(srcCanvas, 512),
+      thumb: canvasUrl($('cvTiling') && $('cvTiling').width ? $('cvTiling') : $('cvHeight'), 160),
+      created: same ? same.created : now, updated: now,
+    };
+    await busy('Saving pattern…', () => putPattern(rec))
+      .then(() => { current = rec.id; $('patName').value = ''; status(`${same ? 'Updated' : 'Saved'} pattern "${name}"`); render(); })
+      .catch(fail('Could not save the pattern'));
+  }
+
+  async function apply(id) {
+    const p = await getPattern(id).catch(fail('Could not read the pattern'));
+    if (!p) return;
+    const canvas = await loadImg(p.preview);
+    busy('Applying pattern…', () => {
+      const rebuild = applySettings(p.settings || {});
+      rawMap = unpackMap(p.map);
+      srcImage = null;
+      srcCanvas = canvas || (() => {
+        const c = document.createElement('canvas');
+        c.width = rawMap.w; c.height = rawMap.h;
+        c.getContext('2d').putImageData(new ImageData(toRGBA(rawMap), rawMap.w, rawMap.h), 0, 0);
+        return c;
+      })();
+      texLabel = p.name;
+      current = p.id;
+      textureChanged(`Pattern: ${p.name}${p.label ? ` (from ${p.label})` : ''} · ${rawMap.w}×${rawMap.h}px`);
+      updateStats();
+      if (rebuild) scheduleRebuild();
+      scheduleTilingPreview();
+    }).then(() => { render(); status(`Applied pattern "${p.name}"`); });
+  }
+
+  async function exportOne(id) {
+    const p = await getPattern(id).catch(fail('Could not read the pattern'));
+    if (!p) return;
+    const blob = patternZip(p);
+    const fn = `${safeName(p.name)}.txtur-pattern.zip`;
+    if (downloads) {
+      downloads.save({ filename: fn, data: blob }).then(() => status(`Saved ${fn}`))
+        .catch((e) => status(e && e.code === 'declined' ? 'Export cancelled' : 'Export failed: ' + ((e && e.message) || e)));
+      return;
+    }
+    if (host) { status('Saving files is not available in this view'); return; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = fn; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    status(`Exported ${fn}`);
+  }
+
+  async function importFile(f) {
+    try {
+      const rec = patternFromZip(await f.arrayBuffer());
+      const list = await listPatterns();
+      let name = rec.name, i = 1;
+      while (list.some((p) => p.name === name)) name = `${rec.name} (${++i})`;
+      rec.name = name;
+      await putPattern(rec);
+      await render();
+      apply(rec.id);
+    } catch (e) { status(`Could not import ${f.name}: ${(e && e.message) || e}`); }
+  }
+
+  async function rename(id, el) {
+    const p = await getPattern(id);
+    if (!p) return;
+    const inp = document.createElement('input');
+    inp.value = p.name; inp.maxLength = 80;
+    el.replaceChildren(inp);
+    inp.focus(); inp.select();
+    let done = false;
+    const finish = async (ok) => {
+      if (done) return; done = true;
+      const v = inp.value.trim();
+      if (ok && v && v !== p.name) { p.name = v; p.updated = Date.now(); await putPattern(p).catch(fail('Could not rename')); }
+      render();
+    };
+    inp.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); });
+    inp.addEventListener('blur', () => finish(true));
+    inp.addEventListener('click', (e) => e.stopPropagation());
+  }
+
+  async function render() {
+    const box = $('patList');
+    let list;
+    try { list = await listPatterns(); } catch (e) {
+      box.innerHTML = '<p class="muted">Saving patterns needs browser storage, which is not available in this view. Use the installed app.</p>';
+      return;
+    }
+    if (!list.length) { box.innerHTML = '<p class="muted">Patterns you save appear here. Click one to apply it.</p>'; return; }
+    box.replaceChildren(...list.map((p) => {
+      const d = document.createElement('div');
+      d.className = 'pat' + (p.id === current ? ' current' : '');
+      d.title = `${p.name}${p.label ? `\nfrom ${p.label}` : ''}\nClick to apply`;
+      const img = document.createElement('img');
+      img.alt = ''; if (p.thumb || p.preview) img.src = p.thumb || p.preview;
+      const nm = document.createElement('div');
+      nm.className = 'nm'; nm.textContent = p.name;
+      const acts = document.createElement('div');
+      acts.className = 'acts';
+      const mk = (txt, title, fn) => { const b = document.createElement('button'); b.textContent = txt; b.title = title; b.addEventListener('click', (e) => { e.stopPropagation(); fn(b); }); return b; };
+      acts.append(
+        mk('✎', 'Rename', () => rename(p.id, nm)),
+        mk('⤓', 'Export as a .zip file (to back up or share)', () => exportOne(p.id)),
+        mk('✕', 'Delete', (b) => {
+          if (!d.classList.contains('confirm')) {
+            d.classList.add('confirm'); b.classList.add('danger'); b.textContent = 'Delete?';
+            setTimeout(() => { if (b.isConnected) { d.classList.remove('confirm'); b.classList.remove('danger'); b.textContent = '✕'; } }, 3000);
+            return;
+          }
+          deletePattern(p.id).then(() => { if (current === p.id) current = null; status(`Deleted pattern "${p.name}"`); render(); }).catch(fail('Could not delete'));
+        }),
+      );
+      d.append(img, nm, acts);
+      d.addEventListener('click', () => apply(p.id));
+      return d;
+    }));
+  }
+
+  $('btnPatSave').addEventListener('click', save);
+  $('patName').addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') save(); });
+  $('btnPatImport').addEventListener('click', () => $('filePat').click());
+  $('filePat').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) importFile(f); e.target.value = ''; });
+  window.__txtur && (window.__txtur.patterns = { save, apply, render, listPatterns });
+  render();
+}
